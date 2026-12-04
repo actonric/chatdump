@@ -386,7 +386,7 @@ test('convertToMarkdown and makeFilename keep the ChatGPT archive format', () =>
       'model: gpt-5',
       'source: chatgpt',
       'id: "aaaabbbb-cccc-dddd-eeee-ffff00001111"',
-      'parser_version: 4',
+      'parser_version: 5',
       '---',
       '',
       '## User',
@@ -405,7 +405,91 @@ test('convertToMarkdown and makeFilename keep the ChatGPT archive format', () =>
 test('a bare ChatGPT conversation still writes created and updated', () => {
   assert.equal(
     openai.convertToMarkdown({ mapping: {} }),
-    '---\ntitle: "Untitled"\ncreated: \nupdated: \nsource: chatgpt\nid: ""\nparser_version: 4\n---\n\n\n',
+    '---\ntitle: "Untitled"\ncreated: \nupdated: \nsource: chatgpt\nid: ""\nparser_version: 5\n---\n\n\n',
   );
   assert.equal(openai.makeFilename({}).slice(10), '_untitled_.md');
+});
+
+test('assetFromPart keeps images with no mime type and older file-service pointers', () => {
+  const { assetFromPart } = _test;
+  assert.equal(
+    assetFromPart({ content_type: 'image_asset_pointer', asset_pointer: 'sediment://file_abc' })?.id,
+    'file_abc',
+  );
+  const legacy = assetFromPart({
+    content_type: 'image_asset_pointer',
+    asset_pointer: 'file-service://file-Xy12',
+  });
+  assert.equal(legacy.id, 'file-Xy12');
+  assert.equal(legacy.mimeType, '');
+  assert.equal(parseAssetPointer('file-service://file-Xy12'), 'file-Xy12');
+  assert.equal(
+    assetFromPart({
+      content_type: 'image_asset_pointer',
+      asset_pointer: 'sediment://file_abc',
+      mime_type: 'image/heic',
+    }),
+    null,
+  );
+});
+
+function canvasCall(recipient, body) {
+  return {
+    author: { role: 'assistant' },
+    recipient,
+    content: { content_type: 'text', parts: [JSON.stringify(body)] },
+  };
+}
+
+function canvasReply(canvas) {
+  return {
+    author: { role: 'tool', name: 'canmore.create_textdoc' },
+    content: { content_type: 'text', parts: ['ok'] },
+    metadata: { canvas },
+  };
+}
+
+test('extractDocument rebuilds canvas documents instead of showing the raw calls', () => {
+  const result = extractDocument([
+    { author: { role: 'user' }, content: { content_type: 'text', parts: ['Write it'] } },
+    canvasCall('canmore.create_textdoc', {
+      name: 'plan_doc',
+      type: 'document',
+      content: '## Plan\nStep one',
+    }),
+    canvasReply({ textdoc_id: 't1', version: 1, title: 'Plan Doc' }),
+    canvasCall('canmore.update_textdoc', {
+      updates: [{ pattern: 'Step (?P<n>\\w+)', replacement: 'Step \\g<n> done' }],
+    }),
+    canvasReply({ textdoc_id: 't1', version: 4, from_version: 2 }),
+    { author: { role: 'assistant' }, content: { content_type: 'text', parts: ['Updated.'] } },
+  ]);
+  const md = renderTurns(result.turns);
+  assert.doesNotMatch(md, /"updates"|"pattern"/);
+  assert.match(md, /\*\*Canvas created: Plan Doc\*\*\n\n```markdown\n## Plan\nStep one\n```/);
+  assert.match(md, /\*\*Canvas edited: Plan Doc\*\*\n\n_The canvas was also edited by hand/);
+  assert.match(md, /Step one done/);
+  assert.match(md, /Updated\.$/);
+  assert.equal((md.match(/^## (User|Assistant)$/gm) || []).length, 2);
+});
+
+test('applyCanvasUpdates rewrites the whole document with .* and refuses a pattern that misses', () => {
+  const { applyCanvasUpdates } = _test;
+  assert.equal(applyCanvasUpdates('a\nb', [{ pattern: '.*', replacement: 'new\ntext' }]), 'new\ntext');
+  assert.equal(
+    applyCanvasUpdates('x x', [{ pattern: 'x', multiple: true, replacement: 'y' }]),
+    'y y',
+  );
+  assert.equal(applyCanvasUpdates('abc', [{ pattern: 'zzz', replacement: 'q' }]), null);
+});
+
+test('a code canvas is fenced with its language and a fence longer than its own', () => {
+  const result = extractDocument([
+    canvasCall('canmore.create_textdoc', {
+      name: 'demo',
+      type: 'code/python',
+      content: 'print("```")',
+    }),
+  ]);
+  assert.match(renderTurns(result.turns), /````python\nprint\("```"\)\n````/);
 });
