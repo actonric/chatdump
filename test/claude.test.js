@@ -56,7 +56,7 @@ test('convertToMarkdown and makeFilename keep the Claude archive format', () => 
       'model: claude-opus-4',
       'source: claude',
       'id: "11112222-3333-4444-5555-666677778888"',
-      'parser_version: 1',
+      'parser_version: 3',
       '---',
       '',
       '## Human',
@@ -75,7 +75,140 @@ test('convertToMarkdown and makeFilename keep the Claude archive format', () => 
 test('a bare Claude conversation still writes created, updated and no model', () => {
   assert.equal(
     claude.convertToMarkdown({ chat_messages: [] }),
-    '---\ntitle: "Untitled"\ncreated: \nupdated: \nsource: claude\nid: ""\nparser_version: 1\n---\n\n\n',
+    '---\ntitle: "Untitled"\ncreated: \nupdated: \nsource: claude\nid: ""\nparser_version: 3\n---\n\n\n',
   );
   assert.equal(claude.makeFilename({}).slice(10), '_untitled_.md');
+});
+
+const { artifactMarkdown, currentBranch } = _test;
+
+test('artifacts from display_content code_block keep their file name and code', () => {
+  const block = {
+    type: 'tool_use',
+    name: 'create_file',
+    display_content: {
+      type: 'code_block',
+      language: 'html',
+      filename: '/mnt/outputs/page.html',
+      code: '<p>hi</p>\n',
+    },
+  };
+  assert.equal(
+    extractText([block]),
+    '**Artifact: /mnt/outputs/page.html**\n\n```html\n<p>hi</p>\n```',
+  );
+});
+
+test('artifacts from display_content json_block are read from its JSON', () => {
+  const block = {
+    type: 'tool_use',
+    name: 'artifacts',
+    display_content: {
+      type: 'json_block',
+      json_block: JSON.stringify({
+        filename: 'chart.jsx',
+        language: 'jsx',
+        code: 'export default () => null;',
+      }),
+    },
+  };
+  assert.equal(
+    artifactMarkdown(block),
+    '**Artifact: chart.jsx**\n\n```jsx\nexport default () => null;\n```',
+  );
+});
+
+test('legacy artifacts tool input: create gives the content, update gives old and new text', () => {
+  assert.equal(
+    artifactMarkdown({
+      type: 'tool_use',
+      name: 'artifacts',
+      input: {
+        command: 'create',
+        id: 'notes',
+        title: 'Notes',
+        type: 'text/markdown',
+        content: '# Notes',
+      },
+    }),
+    '**Artifact: Notes**\n\n```markdown\n# Notes\n```',
+  );
+  assert.equal(
+    artifactMarkdown({
+      type: 'tool_use',
+      name: 'artifacts',
+      input: { command: 'update', id: 'notes', old_str: 'a', new_str: 'b' },
+    }),
+    '**Artifact edit: notes**\n\n```\na\n```\n\nbecame\n\n```\nb\n```',
+  );
+});
+
+test('an artifact whose code holds a fence gets a longer fence', () => {
+  const out = artifactMarkdown({
+    type: 'tool_use',
+    name: 'artifacts',
+    input: { command: 'create', title: 'Readme', content: '```sh\nls\n```' },
+  });
+  assert.equal(out, '**Artifact: Readme**\n\n````\n```sh\nls\n```\n````');
+});
+
+test('other tool calls stay a one-line marker', () => {
+  assert.equal(
+    extractText([{ type: 'tool_use', name: 'web_search', input: { query: 'x' } }]),
+    '*[Tool: web_search]*',
+  );
+});
+
+test('currentBranch keeps the branch the chat shows, not edited or retried ones', () => {
+  const msgs = [
+    { uuid: 'a', parent_message_uuid: 'root', sender: 'human', text: 'q' },
+    { uuid: 'b1', parent_message_uuid: 'a', sender: 'assistant', text: 'first answer' },
+    { uuid: 'b2', parent_message_uuid: 'a', sender: 'assistant', text: 'retried answer' },
+  ];
+  assert.deepEqual(
+    currentBranch({ chat_messages: msgs, current_leaf_message_uuid: 'b2' }).map((m) => m.uuid),
+    ['a', 'b2'],
+  );
+  assert.equal(currentBranch({ chat_messages: msgs }).length, 3);
+  assert.equal(currentBranch({ chat_messages: msgs, current_leaf_message_uuid: 'gone' }).length, 3);
+});
+
+test('create_file today: json_block holds the code, input.path the name', () => {
+  const block = {
+    type: 'tool_use',
+    name: 'create_file',
+    input: { path: '/mnt/user-data/outputs/guide.md', file_text: '# Guide' },
+    display_content: {
+      type: 'json_block',
+      json_block: JSON.stringify({ language: 'markdown', code: '# Guide' }),
+    },
+  };
+  assert.equal(
+    artifactMarkdown(block),
+    '**Artifact: /mnt/user-data/outputs/guide.md**\n\n```markdown\n# Guide\n```',
+  );
+  delete block.display_content;
+  assert.equal(
+    artifactMarkdown(block),
+    '**Artifact: /mnt/user-data/outputs/guide.md**\n\n```\n# Guide\n```',
+  );
+});
+
+test('str_replace edits and show_widget widgets are kept', () => {
+  assert.equal(
+    artifactMarkdown({
+      type: 'tool_use',
+      name: 'str_replace',
+      input: { path: '/home/claude/page.html', old_str: 'a', new_str: 'b' },
+    }),
+    '**Artifact edit: /home/claude/page.html**\n\n```\na\n```\n\nbecame\n\n```\nb\n```',
+  );
+  assert.equal(
+    artifactMarkdown({
+      type: 'tool_use',
+      name: 'visualize:show_widget',
+      input: { title: 'weather', widget_code: '<h2>Hi</h2>' },
+    }),
+    '**Widget: weather**\n\n```html\n<h2>Hi</h2>\n```',
+  );
 });
