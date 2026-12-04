@@ -2,6 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { atomicWriteFileSync } = require('./atomic-write');
 const { sanitizeAccountKey } = require('./path-utils');
+const { shouldRethrowProviderError } = require('./providers/request');
 
 const MIME_EXTENSIONS = new Map([
   ['image/png', '.png'],
@@ -64,6 +65,17 @@ function assetLocation(vaultPath, providerSubdir, accountKey, conversationId, as
 }
 
 function findExistingAsset(vaultPath, providerSubdir, accountKey, conversationId, asset) {
+  // An asset whose type is unknown until download may already be saved under any image extension.
+  if (!normalizeMimeType(asset.mimeType)) {
+    for (const mimeType of MIME_EXTENSIONS.keys()) {
+      const found = findExistingAsset(vaultPath, providerSubdir, accountKey, conversationId, {
+        ...asset,
+        mimeType,
+      });
+      if (found) return found;
+    }
+    return null;
+  }
   const location = assetLocation(
     vaultPath,
     providerSubdir,
@@ -151,15 +163,23 @@ async function materializeConversationAssets(options) {
       assetPaths[asset.id] = existing;
       continue;
     }
-    const download = await provider.downloadAsset(session, asset, { signal });
-    assetPaths[asset.id] = writeAsset(
-      vaultPath,
-      provider.subdir,
-      accountKey,
-      conversationId,
-      asset,
-      download,
-    );
+    // An image with no declared type may turn out not to be one we can save (or be gone):
+    // leave its placeholder in the Markdown rather than fail the whole conversation.
+    const untyped = !normalizeMimeType(asset.mimeType);
+    try {
+      const download = await provider.downloadAsset(session, asset, { signal });
+      assetPaths[asset.id] = writeAsset(
+        vaultPath,
+        provider.subdir,
+        accountKey,
+        conversationId,
+        asset,
+        download,
+      );
+    } catch (e) {
+      if (!untyped || shouldRethrowProviderError(e, signal)) throw e;
+      console.error(`[assets] skipped untyped asset ${asset.id}: ${e.message}`);
+    }
   }
   return assetPaths;
 }

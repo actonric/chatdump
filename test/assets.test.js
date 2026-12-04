@@ -120,3 +120,31 @@ test('materializeConversationAssets downloads once and then reuses the local ass
     fs.rmSync(vault, { recursive: true, force: true });
   }
 });
+
+test('an untyped asset is saved by its bytes, found again, and skipped if not an image', async () => {
+  const vault = fs.mkdtempSync(path.join(os.tmpdir(), 'chatdump-assets-'));
+  const good = { id: 'file_good', mimeType: '', sizeBytes: 0 };
+  const bad = { id: 'file_bad', mimeType: '', sizeBytes: 0 };
+  let downloads = 0;
+  const provider = {
+    subdir: 'chatgpt',
+    getId: () => 'conversation',
+    extractDocument: () => ({ assets: [good, bad] }),
+    downloadAsset: async (_s, asset) => {
+      downloads++;
+      return asset === good
+        ? { data: PNG, contentType: 'application/octet-stream' }
+        : { data: Buffer.from('not an image'), contentType: 'text/plain' };
+    },
+  };
+  const options = { vaultPath: vault, provider, accountKey: 'account', conversation: {} };
+  try {
+    assert.deepEqual(await materializeConversationAssets(options), {
+      file_good: 'assets/conversation/file_good.png',
+    });
+    await materializeConversationAssets(options);
+    assert.equal(downloads, 3, 'the saved image is reused; the bad one is tried again');
+  } finally {
+    fs.rmSync(vault, { recursive: true, force: true });
+  }
+});

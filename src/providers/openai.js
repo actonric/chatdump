@@ -21,7 +21,7 @@ const provider = {
   cookieName: '__Secure-next-auth.session-token',
   cookiePrefix: true,
   meEndpoint: null, // We use cookies + /api/auth/session instead
-  parserVersion: 4,
+  parserVersion: 5,
 
   getId(conversation) {
     return conversation?.conversation_id || conversation?.id || '';
@@ -544,17 +544,23 @@ function timestampToEpochMs(value) {
   return Number.isNaN(ms) ? null : ms;
 }
 
+// sediment://file_… is the current pointer form; file-service://file-… is the older one
+// (DALL·E images and uploads before 2025). Both download through /backend-api/files/<id>.
+const ASSET_POINTER = /^(?:sediment:\/\/(file_[A-Za-z0-9_-]+)|file-service:\/\/(file-[A-Za-z0-9_-]+))$/;
+const IMAGE_MIME_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
+
 function assetFromPart(part) {
   if (!part || typeof part !== 'object' || part.content_type !== 'image_asset_pointer') {
     return null;
   }
   const pointer = String(part.asset_pointer || '');
-  const match = pointer.match(/^sediment:\/\/(file_[A-Za-z0-9_-]+)$/);
+  const match = pointer.match(ASSET_POINTER);
   if (!match) return null;
+  // Most images carry no mime_type at all; the downloaded bytes decide the type then.
   const mimeType = String(part.mime_type || '').toLowerCase();
-  if (!['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(mimeType)) return null;
+  if (mimeType && !IMAGE_MIME_TYPES.includes(mimeType)) return null;
   return {
-    id: match[1],
+    id: match[1] || match[2],
     pointer,
     mimeType,
     sizeBytes: Number.isSafeInteger(part.size_bytes) && part.size_bytes > 0 ? part.size_bytes : 0,
@@ -564,9 +570,9 @@ function assetFromPart(part) {
 }
 
 function parseAssetPointer(pointer) {
-  const match = String(pointer || '').match(/^sediment:\/\/(file_[A-Za-z0-9_-]+)$/);
+  const match = String(pointer || '').match(ASSET_POINTER);
   if (!match) throw new Error('Invalid ChatGPT image asset pointer');
-  return match[1];
+  return match[1] || match[2];
 }
 
 function validateAssetDownloadUrl(value) {
@@ -629,12 +635,133 @@ function appendUniqueImage(turn, imagePart) {
   turn.parts.push(imagePart);
 }
 
+// Canvas ("canmore") documents: the assistant sends create_textdoc / update_textdoc calls whose
+// text is JSON. Rebuild the document after each call so the Markdown shows it as it stood.
+const CANVAS_CREATE = 'canmore.create_textdoc';
+const CANVAS_UPDATE = 'canmore.update_textdoc';
+
+function parseCanvasCall(message) {
+  const raw = message?.content?.parts?.[0] ?? message?.content?.text;
+  if (typeof raw !== 'string') return null;
+  try {
+    const value = JSON.parse(raw);
+    return value && typeof value === 'object' ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+// Canvas update patterns are Python regular expressions applied to the whole document.
+function pythonRegExp(pattern, multiple) {
+  const source = String(pattern).replace(/\(\?P<([A-Za-z_][A-Za-z0-9_]*)>/g, '(?<$1>');
+  return new RegExp(source, multiple ? 'gs' : 's');
+}
+
+function expandPythonReplacement(replacement, match) {
+  const groups = match.groups || {};
+  return String(replacement).replace(/\\(?:g<([^>]+)>|(\d{1,2})|(\\))/g, (all, ref, num, slash) => {
+    if (slash) return '\\';
+    const key = ref ?? num;
+    const value = /^\d+$/.test(key) ? match[Number(key)] : groups[key];
+    return value ?? '';
+  });
+}
+
+function applyCanvasUpdates(content, updates) {
+  let text = content;
+  for (const update of updates || []) {
+    let re;
+    try {
+      re = pythonRegExp(update?.pattern ?? '', update?.multiple === true);
+    } catch {
+      return null;
+    }
+    let matched = false;
+    text = text.replace(re, (...args) => {
+      matched = true;
+      const groups = typeof args.at(-1) === 'object' ? args.at(-1) : undefined;
+      const match = args.slice(0, typeof groups === 'object' ? -3 : -2);
+      match.groups = groups;
+      return expandPythonReplacement(update?.replacement ?? '', match);
+    });
+    if (!matched) return null;
+  }
+  return text;
+}
+
+function canvasPart(doc, action, note) {
+  return {
+    type: 'canvas',
+    title: doc.title,
+    docType: doc.docType,
+    action,
+    content: doc.content,
+    note: note || '',
+  };
+}
+
 function extractDocument(messages) {
   const turns = [];
   const assets = new Map();
+  const canvases = [];
+  let pendingCanvas = null;
+
+  const assistantTurn = () => {
+    const previous = turns.at(-1);
+    if (previous?.role === 'assistant') return previous;
+    const turn = { role: 'assistant', parts: [], synthetic: true };
+    turns.push(turn);
+    return turn;
+  };
 
   for (const message of messages) {
     const role = message?.author?.role;
+    const recipient = message?.recipient;
+    if (role === 'assistant' && (recipient === CANVAS_CREATE || recipient === CANVAS_UPDATE)) {
+      const call = parseCanvasCall(message);
+      if (!call) continue;
+      let part;
+      if (recipient === CANVAS_CREATE) {
+        const doc = {
+          title: String(call.name || 'Canvas'),
+          docType: String(call.type || 'document'),
+          content: String(call.content ?? ''),
+          version: 1,
+        };
+        canvases.push(doc);
+        part = canvasPart(doc, 'created');
+        pendingCanvas = { doc, part };
+      } else {
+        const doc = canvases.at(-1);
+        if (!doc) continue;
+        const updated = applyCanvasUpdates(doc.content, call.updates);
+        if (updated === null) {
+          part = canvasPart(doc, 'edited', 'This edit could not be applied; the text shown is from before it.');
+        } else {
+          doc.content = updated;
+          part = canvasPart(doc, 'edited');
+        }
+        pendingCanvas = { doc, part };
+      }
+      assistantTurn().parts.push(part);
+      continue;
+    }
+
+    // The tool's reply names the canvas and its version; a skipped version means it was
+    // also edited by hand, and those edits are not in the conversation data.
+    const canvasMeta = message?.metadata?.canvas;
+    if (role === 'tool' && pendingCanvas && canvasMeta && typeof canvasMeta === 'object') {
+      const { doc, part } = pendingCanvas;
+      if (canvasMeta.title) doc.title = part.title = String(canvasMeta.title);
+      const from = Number(canvasMeta.from_version);
+      if (Number.isFinite(from) && from > doc.version && !part.note) {
+        part.note = 'The canvas was also edited by hand before this; those edits are not in the chat data.';
+      }
+      if (Number.isFinite(Number(canvasMeta.version))) doc.version = Number(canvasMeta.version);
+      pendingCanvas = null;
+      continue;
+    }
+
     if (role === 'user' || role === 'assistant') {
       const extracted = messageParts(message);
       if (extracted.parts.length === 0) continue;
@@ -682,6 +809,16 @@ function escapeMarkdownAlt(value) {
     .replace(/\]/g, '\\]');
 }
 
+// The canvas goes in a fence so its own headings don't read as chat turns.
+function renderCanvas(part) {
+  const lang = part.docType.startsWith('code/') ? part.docType.slice(5) : 'markdown';
+  const longest = Math.max(2, ...(part.content.match(/`+/g) || []).map((run) => run.length));
+  const fence = '`'.repeat(longest + 1);
+  const head = `**Canvas ${part.action}: ${part.title}**`;
+  const note = part.note ? `\n\n_${part.note}_` : '';
+  return `${head}${note}\n\n${fence}${lang}\n${part.content}\n${fence}`;
+}
+
 function renderTurns(turns, assetPaths = {}) {
   return turns
     .map((turn) => {
@@ -690,6 +827,7 @@ function renderTurns(turns, assetPaths = {}) {
       const content = turn.parts
         .map((part) => {
           if (part.type === 'text') return part.text;
+          if (part.type === 'canvas') return renderCanvas(part);
           if (part.type !== 'image') return null;
           const localPath = assetPaths[part.assetId];
           if (localPath) return `![${escapeMarkdownAlt(part.alt)}](${localPath})`;
@@ -711,6 +849,7 @@ provider._test = {
   timestampToIso,
   extractDocument,
   renderTurns,
+  applyCanvasUpdates,
   assetFromPart,
   parseAssetPointer,
   validateAssetDownloadUrl,
