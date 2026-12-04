@@ -24,8 +24,12 @@ function setState(next) {
 
 // Only meaningful in a packaged mac build. In dev there is no app-update.yml,
 // so electron-updater would throw; skip cleanly and report a dev-only state.
+// actonric fork: updates are off. The official releases would replace this build and its Claude artifact
+// export. Turn this back on once the change is in an official release.
+const UPDATES_ENABLED = false;
+
 function isSupported() {
-  return process.platform === 'darwin' && app.isPackaged;
+  return UPDATES_ENABLED && process.platform === 'darwin' && app.isPackaged;
 }
 
 function wireEvents() {
