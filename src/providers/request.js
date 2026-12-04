@@ -443,7 +443,8 @@ async function makeBinaryRequest(url, ses, extraHeaders = {}, options = {}) {
     createAccumulator: () => createBinaryAccumulator(maxBytes),
     onRedirect: makeRedirectGuard(parsedUrl.hostname, allowedHosts, allowedHostSuffixes),
     buildHeaders: (cookieHeader) => ({
-      Accept: 'image/png,image/jpeg,image/webp,image/gif,application/octet-stream',
+      Accept:
+        options.accept || 'image/png,image/jpeg,image/webp,image/gif,application/octet-stream',
       ...(cookieHeader ? { Cookie: cookieHeader } : {}),
       ...extraHeaders,
     }),
@@ -469,7 +470,7 @@ async function makeBinaryRequest(url, ses, extraHeaders = {}, options = {}) {
     throw createAuthExpiredError(response.status);
   }
   if (response.status >= 400) {
-    throw createHttpError(`Image request failed: HTTP ${response.status}`, response.status);
+    throw createHttpError(`Download failed: HTTP ${response.status}`, response.status);
   }
   return {
     data: response.value,

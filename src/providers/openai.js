@@ -8,6 +8,7 @@ const {
 const { withRetry } = require('./retry');
 const { conversationFilename, conversationMarkdown } = require('./markdown');
 const { sleep } = require('../sleep');
+const crypto = require('node:crypto');
 
 const BASE = 'https://chatgpt.com';
 
@@ -21,7 +22,7 @@ const provider = {
   cookieName: '__Secure-next-auth.session-token',
   cookiePrefix: true,
   meEndpoint: null, // We use cookies + /api/auth/session instead
-  parserVersion: 5,
+  parserVersion: 6,
 
   getId(conversation) {
     return conversation?.conversation_id || conversation?.id || '';
@@ -32,7 +33,7 @@ const provider = {
       conversation.mapping || {},
       conversation.current_node,
     );
-    return extractDocument(pathMessages);
+    return extractDocument(pathMessages, provider.getId(conversation));
   },
 
   // Extract account info from cookies (primary method)
@@ -134,6 +135,7 @@ const provider = {
   },
 
   async downloadAsset(ses, asset, options = {}) {
+    if (asset.kind === 'file') return downloadFile(ses, asset, options);
     const assetId = parseAssetPointer(asset.pointer);
     const token = await provider.getAccessToken(ses, { signal: options.signal });
     if (!token) throw new Error('AUTH_EXPIRED');
@@ -407,7 +409,7 @@ const provider = {
       conversation.mapping || {},
       conversation.current_node,
     );
-    const document = extractDocument(pathMessages);
+    const document = extractDocument(pathMessages, provider.getId(conversation));
     const body = renderTurns(document.turns, options.assetPaths || {});
 
     // `updated` is the newest message time: the listing's update_time also
@@ -546,7 +548,8 @@ function timestampToEpochMs(value) {
 
 // sediment://file_… is the current pointer form; file-service://file-… is the older one
 // (DALL·E images and uploads before 2025). Both download through /backend-api/files/<id>.
-const ASSET_POINTER = /^(?:sediment:\/\/(file_[A-Za-z0-9_-]+)|file-service:\/\/(file-[A-Za-z0-9_-]+))$/;
+const ASSET_POINTER =
+  /^(?:sediment:\/\/(file_[A-Za-z0-9_-]+)|file-service:\/\/(file-[A-Za-z0-9_-]+))$/;
 const IMAGE_MIME_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
 
 function assetFromPart(part) {
@@ -635,6 +638,92 @@ function appendUniqueImage(turn, imagePart) {
   turn.parts.push(imagePart);
 }
 
+// Uploaded files (metadata.attachments) and files code interpreter wrote (sandbox:/mnt/data/… links in
+// the answer). Images among the attachments are already image parts, so they are left out here.
+const SANDBOX_LINK = /sandbox:(\/mnt\/data\/[^\s)"'\]]+)/g;
+const FILE_ID = /^file[-_][A-Za-z0-9_-]+$/;
+
+function attachmentAssets(message) {
+  const out = [];
+  for (const a of message?.metadata?.attachments || []) {
+    const mime = String(a?.mime_type || '').toLowerCase();
+    const name = String(a?.name || '');
+    if (mime.startsWith('image/') || /\.(png|jpe?g|gif|webp)$/i.test(name)) continue;
+    if (!FILE_ID.test(String(a?.id || ''))) continue;
+    out.push({
+      id: a.id,
+      kind: 'file',
+      fileId: a.id,
+      name: name || a.id,
+      mimeType: mime,
+      sizeBytes: Number.isSafeInteger(a.size) && a.size > 0 ? a.size : 0,
+    });
+  }
+  return out;
+}
+
+function sandboxAssets(message, conversationId) {
+  const out = new Map();
+  if (!conversationId || !message?.id) return [];
+  for (const value of message?.content?.parts || []) {
+    if (typeof value !== 'string') continue;
+    for (const match of value.matchAll(SANDBOX_LINK)) {
+      const sandboxPath = decodeURIComponent(match[1]);
+      if (out.has(sandboxPath)) continue;
+      const hash = crypto.createHash('sha1').update(`${message.id}|${sandboxPath}`).digest('hex');
+      out.set(sandboxPath, {
+        id: `sandbox_${hash.slice(0, 16)}`,
+        kind: 'file',
+        name: sandboxPath.split('/').pop() || 'file',
+        sandbox: { conversationId, messageId: message.id, path: sandboxPath, link: match[1] },
+        mimeType: '',
+        sizeBytes: 0,
+      });
+    }
+  }
+  return [...out.values()];
+}
+
+// A 401/403 on one file can mean the file is gone, not that the login expired: only report the login
+// as expired when a fresh session check also fails.
+async function downloadFile(ses, asset, options = {}) {
+  const token = await provider.getAccessToken(ses, { signal: options.signal });
+  if (!token) throw new Error('AUTH_EXPIRED');
+  const headers = { Authorization: `Bearer ${token}` };
+  const resolveUrl = asset.sandbox
+    ? `${BASE}/backend-api/conversation/${encodeURIComponent(asset.sandbox.conversationId)}/interpreter/download?message_id=${encodeURIComponent(asset.sandbox.messageId)}&sandbox_path=${encodeURIComponent(asset.sandbox.path)}`
+    : `${BASE}/backend-api/files/${encodeURIComponent(asset.fileId)}/download`;
+  try {
+    const resolved = await makeRequest(resolveUrl, ses, headers, {
+      signal: options.signal,
+      timeoutMs: options.timeoutMs || 60000,
+      redactSecrets: true,
+    });
+    const downloadUrl = resolved?.download_url || resolved?.url;
+    if (!downloadUrl) throw new Error(`no download link (${resolved?.status || 'unknown status'})`);
+    const validatedUrl = validateAssetDownloadUrl(downloadUrl);
+    return await makeBinaryRequest(
+      validatedUrl,
+      ses,
+      new URL(validatedUrl).hostname === 'chatgpt.com' ? headers : {},
+      {
+        signal: options.signal,
+        timeoutMs: options.timeoutMs || 120000,
+        maxBytes: options.maxBytes || 50 * 1024 * 1024,
+        allowedHosts: ['chatgpt.com'],
+        allowedHostSuffixes: ['oaiusercontent.com'],
+        accept: '*/*',
+      },
+    );
+  } catch (e) {
+    if (isAuthExpiredError(e) && !isRequestAbortedError(e)) {
+      const fresh = await provider.getAccessToken(ses, { signal: options.signal });
+      if (fresh) throw new Error(`file not available: ${e.message}`);
+    }
+    throw e;
+  }
+}
+
 // Canvas ("canmore") documents: the assistant sends create_textdoc / update_textdoc calls whose
 // text is JSON. Rebuild the document after each call so the Markdown shows it as it stood.
 const CANVAS_CREATE = 'canmore.create_textdoc';
@@ -659,7 +748,7 @@ function pythonRegExp(pattern, multiple) {
 
 function expandPythonReplacement(replacement, match) {
   const groups = match.groups || {};
-  return String(replacement).replace(/\\(?:g<([^>]+)>|(\d{1,2})|(\\))/g, (all, ref, num, slash) => {
+  return String(replacement).replace(/\\(?:g<([^>]+)>|(\d{1,2})|(\\))/g, (_all, ref, num, slash) => {
     if (slash) return '\\';
     const key = ref ?? num;
     const value = /^\d+$/.test(key) ? match[Number(key)] : groups[key];
@@ -700,7 +789,7 @@ function canvasPart(doc, action, note) {
   };
 }
 
-function extractDocument(messages) {
+function extractDocument(messages, conversationId = '') {
   const turns = [];
   const assets = new Map();
   const canvases = [];
@@ -736,7 +825,11 @@ function extractDocument(messages) {
         if (!doc) continue;
         const updated = applyCanvasUpdates(doc.content, call.updates);
         if (updated === null) {
-          part = canvasPart(doc, 'edited', 'This edit could not be applied; the text shown is from before it.');
+          part = canvasPart(
+            doc,
+            'edited',
+            'This edit could not be applied; the text shown is from before it.',
+          );
         } else {
           doc.content = updated;
           part = canvasPart(doc, 'edited');
@@ -755,7 +848,8 @@ function extractDocument(messages) {
       if (canvasMeta.title) doc.title = part.title = String(canvasMeta.title);
       const from = Number(canvasMeta.from_version);
       if (Number.isFinite(from) && from > doc.version && !part.note) {
-        part.note = 'The canvas was also edited by hand before this; those edits are not in the chat data.';
+        part.note =
+          'The canvas was also edited by hand before this; those edits are not in the chat data.';
       }
       if (Number.isFinite(Number(canvasMeta.version))) doc.version = Number(canvasMeta.version);
       pendingCanvas = null;
@@ -775,11 +869,20 @@ function extractDocument(messages) {
         turn = { role, parts: [], synthetic: false };
         turns.push(turn);
       }
+      const links = role === 'assistant' ? sandboxAssets(message, conversationId) : [];
       for (const part of extracted.parts) {
         if (part.type === 'image') appendUniqueImage(turn, part);
+        else if (part.type === 'text' && links.length) turn.parts.push({ ...part, links });
         else turn.parts.push(part);
       }
       for (const asset of extracted.assets) assets.set(asset.id, asset);
+      for (const asset of links) assets.set(asset.id, asset);
+      if (role === 'user') {
+        for (const asset of attachmentAssets(message)) {
+          assets.set(asset.id, asset);
+          turn.parts.push({ type: 'file', assetId: asset.id, name: asset.name });
+        }
+      }
       continue;
     }
 
@@ -809,6 +912,16 @@ function escapeMarkdownAlt(value) {
     .replace(/\]/g, '\\]');
 }
 
+// Point sandbox:/mnt/data/… links at the saved copy; a file that could not be saved keeps its link.
+function linkSandboxFiles(part, assetPaths) {
+  let text = part.text;
+  for (const asset of part.links || []) {
+    const localPath = assetPaths[asset.id];
+    if (localPath) text = text.split(`sandbox:${asset.sandbox.link}`).join(encodeURI(localPath));
+  }
+  return text;
+}
+
 // The canvas goes in a fence so its own headings don't read as chat turns.
 function renderCanvas(part) {
   const lang = part.docType.startsWith('code/') ? part.docType.slice(5) : 'markdown';
@@ -826,8 +939,13 @@ function renderTurns(turns, assetPaths = {}) {
       if (!role) return null;
       const content = turn.parts
         .map((part) => {
-          if (part.type === 'text') return part.text;
+          if (part.type === 'text') return linkSandboxFiles(part, assetPaths);
           if (part.type === 'canvas') return renderCanvas(part);
+          if (part.type === 'file') {
+            const localPath = assetPaths[part.assetId];
+            const label = escapeMarkdownAlt(part.name);
+            return localPath ? `[File: ${label}](${encodeURI(localPath)})` : `[File: ${label}]`;
+          }
           if (part.type !== 'image') return null;
           const localPath = assetPaths[part.assetId];
           if (localPath) return `![${escapeMarkdownAlt(part.alt)}](${localPath})`;
@@ -850,6 +968,8 @@ provider._test = {
   extractDocument,
   renderTurns,
   applyCanvasUpdates,
+  attachmentAssets,
+  sandboxAssets,
   assetFromPart,
   parseAssetPointer,
   validateAssetDownloadUrl,

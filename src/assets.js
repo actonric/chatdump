@@ -64,7 +64,49 @@ function assetLocation(vaultPath, providerSubdir, accountKey, conversationId, as
   return { absolutePath, relativePath };
 }
 
+// Files other than images (uploaded documents, files a chat made) keep their own name, after their id so two
+// files of the same name in one chat don't collide: assets/<conversation>/<id>-<name>.
+function fileLocation(vaultPath, providerSubdir, accountKey, conversationId, asset) {
+  const account = sanitizeAccountKey(accountKey);
+  const conversation = sanitizeSegment(conversationId);
+  const id = sanitizeSegment(asset.id).slice(0, 80);
+  const name = sanitizeSegment(asset.name || 'file')
+    .replace(/^\.+/, '')
+    .slice(-120);
+  if (!account || !conversation || !id || !name) throw new Error('Invalid file asset path');
+  const relativePath = path.posix.join('assets', conversation, `${id}-${name}`);
+  const absolutePath = path.join(vaultPath, providerSubdir, account, ...relativePath.split('/'));
+  return { absolutePath, relativePath };
+}
+
+function findExistingFile(vaultPath, providerSubdir, accountKey, conversationId, asset) {
+  const location = fileLocation(vaultPath, providerSubdir, accountKey, conversationId, asset);
+  if (!fs.existsSync(location.absolutePath)) return null;
+  const stat = fs.statSync(location.absolutePath);
+  if (!stat.isFile() || stat.size === 0) return null;
+  if (asset.sizeBytes > 0 && stat.size !== asset.sizeBytes) return null;
+  return location.relativePath;
+}
+
+function writeFile(vaultPath, providerSubdir, accountKey, conversationId, asset, download) {
+  if (!Buffer.isBuffer(download?.data) || download.data.length === 0) {
+    throw new Error(`File download for ${asset.id} returned no bytes`);
+  }
+  if (asset.sizeBytes > 0 && download.data.length !== asset.sizeBytes) {
+    throw new Error(
+      `File size mismatch for ${asset.id}: expected ${asset.sizeBytes}, got ${download.data.length}`,
+    );
+  }
+  const location = fileLocation(vaultPath, providerSubdir, accountKey, conversationId, asset);
+  fs.mkdirSync(path.dirname(location.absolutePath), { recursive: true });
+  atomicWriteFileSync(location.absolutePath, download.data);
+  return location.relativePath;
+}
+
 function findExistingAsset(vaultPath, providerSubdir, accountKey, conversationId, asset) {
+  if (asset.kind === 'file') {
+    return findExistingFile(vaultPath, providerSubdir, accountKey, conversationId, asset);
+  }
   // An asset whose type is unknown until download may already be saved under any image extension.
   if (!normalizeMimeType(asset.mimeType)) {
     for (const mimeType of MIME_EXTENSIONS.keys()) {
@@ -163,12 +205,13 @@ async function materializeConversationAssets(options) {
       assetPaths[asset.id] = existing;
       continue;
     }
-    // An image with no declared type may turn out not to be one we can save (or be gone):
+    // A file, or an image with no declared type, may be gone or not be one we can save:
     // leave its placeholder in the Markdown rather than fail the whole conversation.
-    const untyped = !normalizeMimeType(asset.mimeType);
+    const untyped = asset.kind === 'file' || !normalizeMimeType(asset.mimeType);
     try {
       const download = await provider.downloadAsset(session, asset, { signal });
-      assetPaths[asset.id] = writeAsset(
+      const write = asset.kind === 'file' ? writeFile : writeAsset;
+      assetPaths[asset.id] = write(
         vaultPath,
         provider.subdir,
         accountKey,
@@ -178,7 +221,7 @@ async function materializeConversationAssets(options) {
       );
     } catch (e) {
       if (!untyped || shouldRethrowProviderError(e, signal)) throw e;
-      console.error(`[assets] skipped untyped asset ${asset.id}: ${e.message}`);
+      console.error(`[assets] skipped ${asset.kind || 'image'} ${asset.id}: ${e.message}`);
     }
   }
   return assetPaths;
@@ -190,6 +233,8 @@ module.exports = {
     assetLocation,
     detectImageMime,
     findExistingAsset,
+    fileLocation,
+    writeFile,
     normalizeMimeType,
     sanitizeSegment,
     writeAsset,
