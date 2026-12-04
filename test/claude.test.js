@@ -56,7 +56,7 @@ test('convertToMarkdown and makeFilename keep the Claude archive format', () => 
       'model: claude-opus-4',
       'source: claude',
       'id: "11112222-3333-4444-5555-666677778888"',
-      'parser_version: 3',
+      'parser_version: 4',
       '---',
       '',
       '## Human',
@@ -75,7 +75,7 @@ test('convertToMarkdown and makeFilename keep the Claude archive format', () => 
 test('a bare Claude conversation still writes created, updated and no model', () => {
   assert.equal(
     claude.convertToMarkdown({ chat_messages: [] }),
-    '---\ntitle: "Untitled"\ncreated: \nupdated: \nsource: claude\nid: ""\nparser_version: 3\n---\n\n\n',
+    '---\ntitle: "Untitled"\ncreated: \nupdated: \nsource: claude\nid: ""\nparser_version: 4\n---\n\n\n',
   );
   assert.equal(claude.makeFilename({}).slice(10), '_untitled_.md');
 });
@@ -211,4 +211,90 @@ test('str_replace edits and show_widget widgets are kept', () => {
     }),
     '**Widget: weather**\n\n```html\n<h2>Hi</h2>\n```',
   );
+});
+
+test('Claude attachments and presented files are downloaded and linked', () => {
+  const conv = {
+    uuid: 'c1',
+    name: 'Files',
+    chat_messages: [
+      {
+        uuid: 'm1',
+        sender: 'human',
+        content: [{ type: 'text', text: 'Look' }],
+        files: [
+          {
+            file_kind: 'image',
+            file_uuid: 'img1',
+            file_name: 'shot.png',
+            preview_asset: { url: '/api/org/files/img1/preview' },
+          },
+          {
+            file_kind: 'document',
+            file_uuid: 'doc1',
+            file_name: 'a.pdf',
+            size_bytes: 10,
+            document_asset: { url: '/api/org/files/doc1/document_pdf' },
+          },
+          {
+            file_kind: 'blob',
+            file_uuid: 'blob1',
+            file_name: 'b.xlsx',
+            size_bytes: 5,
+            path: '/mnt/user-data/uploads/b.xlsx',
+          },
+          {
+            file_kind: 'document',
+            file_uuid: 'bad',
+            file_name: 'x',
+            document_asset: { url: 'https://evil.example/x' },
+          },
+        ],
+      },
+      {
+        uuid: 'm2',
+        parent_message_uuid: 'm1',
+        sender: 'assistant',
+        content: [
+          {
+            type: 'tool_use',
+            name: 'present_files',
+            input: { filepaths: ['/mnt/user-data/outputs/r.docx'] },
+          },
+          {
+            type: 'tool_result',
+            name: 'present_files',
+            content: [
+              { type: 'local_resource', file_path: '/mnt/user-data/outputs/r.docx', uuid: 'out1' },
+            ],
+          },
+          { type: 'text', text: 'Done.' },
+        ],
+      },
+    ],
+    current_leaf_message_uuid: 'm2',
+  };
+  const assets = claude.extractDocument(conv).assets;
+  assert.deepEqual(
+    assets.map((a) => [a.id, a.kind]),
+    [
+      ['img1', 'image'],
+      ['doc1', 'file'],
+      ['blob1', 'file'],
+      ['out1', 'file'],
+    ],
+  );
+  assert.equal(assets.find((a) => a.id === 'out1').path, '/mnt/user-data/outputs/r.docx');
+  const md = claude.convertToMarkdown(conv, {
+    assetPaths: {
+      img1: 'assets/c1/img1.webp',
+      doc1: 'assets/c1/doc1-a.pdf',
+      out1: 'assets/c1/out1-r.docx',
+    },
+  });
+  assert.match(md, /!\[shot\.png\]\(assets\/c1\/img1\.webp\)/);
+  assert.match(md, /\[File: a\.pdf\]\(assets\/c1\/doc1-a\.pdf\)/);
+  assert.match(md, /\[File: b\.xlsx\]\n/);
+  assert.match(md, /\[File: r\.docx\]\(assets\/c1\/out1-r\.docx\)\n\nDone\./);
+  assert.doesNotMatch(md, /Tool: present_files|evil/);
 });

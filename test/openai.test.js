@@ -386,7 +386,7 @@ test('convertToMarkdown and makeFilename keep the ChatGPT archive format', () =>
       'model: gpt-5',
       'source: chatgpt',
       'id: "aaaabbbb-cccc-dddd-eeee-ffff00001111"',
-      'parser_version: 5',
+      'parser_version: 6',
       '---',
       '',
       '## User',
@@ -405,7 +405,7 @@ test('convertToMarkdown and makeFilename keep the ChatGPT archive format', () =>
 test('a bare ChatGPT conversation still writes created and updated', () => {
   assert.equal(
     openai.convertToMarkdown({ mapping: {} }),
-    '---\ntitle: "Untitled"\ncreated: \nupdated: \nsource: chatgpt\nid: ""\nparser_version: 5\n---\n\n\n',
+    '---\ntitle: "Untitled"\ncreated: \nupdated: \nsource: chatgpt\nid: ""\nparser_version: 6\n---\n\n\n',
   );
   assert.equal(openai.makeFilename({}).slice(10), '_untitled_.md');
 });
@@ -413,7 +413,8 @@ test('a bare ChatGPT conversation still writes created and updated', () => {
 test('assetFromPart keeps images with no mime type and older file-service pointers', () => {
   const { assetFromPart } = _test;
   assert.equal(
-    assetFromPart({ content_type: 'image_asset_pointer', asset_pointer: 'sediment://file_abc' })?.id,
+    assetFromPart({ content_type: 'image_asset_pointer', asset_pointer: 'sediment://file_abc' })
+      ?.id,
     'file_abc',
   );
   const legacy = assetFromPart({
@@ -475,7 +476,10 @@ test('extractDocument rebuilds canvas documents instead of showing the raw calls
 
 test('applyCanvasUpdates rewrites the whole document with .* and refuses a pattern that misses', () => {
   const { applyCanvasUpdates } = _test;
-  assert.equal(applyCanvasUpdates('a\nb', [{ pattern: '.*', replacement: 'new\ntext' }]), 'new\ntext');
+  assert.equal(
+    applyCanvasUpdates('a\nb', [{ pattern: '.*', replacement: 'new\ntext' }]),
+    'new\ntext',
+  );
   assert.equal(
     applyCanvasUpdates('x x', [{ pattern: 'x', multiple: true, replacement: 'y' }]),
     'y y',
@@ -492,4 +496,53 @@ test('a code canvas is fenced with its language and a fence longer than its own'
     }),
   ]);
   assert.match(renderTurns(result.turns), /````python\nprint\("```"\)\n````/);
+});
+
+test('uploaded documents and code-interpreter files become linked file assets', () => {
+  const result = extractDocument(
+    [
+      {
+        id: 'u1',
+        author: { role: 'user' },
+        content: { content_type: 'text', parts: ['See attached'] },
+        metadata: {
+          attachments: [
+            { id: 'file_doc1', name: 'report.pdf', mime_type: 'application/pdf', size: 1200 },
+            { id: 'file_img1', name: 'photo.png', mime_type: 'image/png' },
+          ],
+        },
+      },
+      {
+        id: 'a1',
+        author: { role: 'assistant' },
+        content: {
+          content_type: 'text',
+          parts: [
+            'Here: [the chart](sandbox:/mnt/data/chart.png) and [data](sandbox:/mnt/data/out.csv)',
+          ],
+        },
+      },
+    ],
+    'conv-1',
+  );
+  const files = result.assets.filter((a) => a.kind === 'file');
+  assert.deepEqual(
+    files.map((a) => a.name),
+    ['report.pdf', 'chart.png', 'out.csv'],
+  );
+  const chart = files.find((a) => a.name === 'chart.png');
+  assert.deepEqual(chart.sandbox, {
+    conversationId: 'conv-1',
+    messageId: 'a1',
+    path: '/mnt/data/chart.png',
+    link: '/mnt/data/chart.png',
+  });
+  const md = renderTurns(result.turns, {
+    file_doc1: 'assets/conv-1/file_doc1-report.pdf',
+    [chart.id]: `assets/conv-1/${chart.id}-chart.png`,
+  });
+  assert.match(md, /\[File: report\.pdf\]\(assets\/conv-1\/file_doc1-report\.pdf\)/);
+  assert.match(md, new RegExp(`\\[the chart\\]\\(assets/conv-1/${chart.id}-chart\\.png\\)`));
+  assert.match(md, /\[data\]\(sandbox:\/mnt\/data\/out\.csv\)/, 'an unsaved file keeps its link');
+  assert.doesNotMatch(md, /photo\.png/);
 });

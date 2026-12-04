@@ -148,3 +148,29 @@ test('an untyped asset is saved by its bytes, found again, and skipped if not an
     fs.rmSync(vault, { recursive: true, force: true });
   }
 });
+
+test('a file keeps its name, is checked by size, and is reused once saved', async () => {
+  const vault = fs.mkdtempSync(path.join(os.tmpdir(), 'chatdump-assets-'));
+  const doc = { id: 'doc1', kind: 'file', name: 'Q3 report.pdf', sizeBytes: 4 };
+  const short = { id: 'doc2', kind: 'file', name: 'b.csv', sizeBytes: 99 };
+  let downloads = 0;
+  const provider = {
+    subdir: 'claude',
+    getId: () => 'conversation',
+    extractDocument: () => ({ assets: [doc, short] }),
+    downloadAsset: async () => {
+      downloads++;
+      return { data: Buffer.from('%PDF'), contentType: 'application/pdf' };
+    },
+  };
+  const options = { vaultPath: vault, provider, accountKey: 'account', conversation: {} };
+  try {
+    assert.deepEqual(await materializeConversationAssets(options), {
+      doc1: 'assets/conversation/doc1-Q3_report.pdf',
+    });
+    await materializeConversationAssets(options);
+    assert.equal(downloads, 3, 'the saved file is reused; the wrong-size one is tried again');
+  } finally {
+    fs.rmSync(vault, { recursive: true, force: true });
+  }
+});

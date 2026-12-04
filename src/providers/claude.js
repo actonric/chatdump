@@ -1,6 +1,13 @@
-const { makeRequest, shouldRethrowProviderError } = require('./request');
+const {
+  isAuthExpiredError,
+  isRequestAbortedError,
+  makeBinaryRequest,
+  makeRequest,
+  shouldRethrowProviderError,
+} = require('./request');
 const { conversationFilename, conversationMarkdown } = require('./markdown');
 const { sleep } = require('../sleep');
+const crypto = require('node:crypto');
 
 const BASE = 'https://claude.ai';
 
@@ -22,7 +29,7 @@ const provider = {
   subdir: 'claude',
   cookieName: 'sessionKey',
   meEndpoint: `${BASE}/api/bootstrap`,
-  parserVersion: 3,
+  parserVersion: 4,
 
   getId(conversation) {
     return conversation?.uuid || '';
@@ -112,11 +119,54 @@ const provider = {
     return { failed };
   },
 
-  convertToMarkdown(conversation) {
+  // The files a chat holds: images and documents the user attached, and files Claude made and
+  // presented (present_files). materializeConversationAssets downloads them; convertToMarkdown links them.
+  extractDocument(conversation) {
+    const assets = new Map();
+    for (const msg of currentBranch(conversation)) {
+      for (const asset of messageFileAssets(msg, conversation.uuid)) assets.set(asset.id, asset);
+    }
+    return { assets: [...assets.values()] };
+  },
+
+  async downloadAsset(ses, asset, options = {}) {
+    const url = asset.url
+      ? `${BASE}${asset.url}`
+      : `${BASE}/api/organizations/${await orgIdFor(ses, options)}/conversations/${encodeURIComponent(asset.conversationId)}/wiggle/download-file?path=${encodeURIComponent(asset.path)}`;
+    try {
+      return await makeBinaryRequest(
+        url,
+        ses,
+        {},
+        {
+          signal: options.signal,
+          timeoutMs: options.timeoutMs || 120000,
+          maxBytes: options.maxBytes || 50 * 1024 * 1024,
+          allowedHosts: ['claude.ai'],
+          accept: '*/*',
+        },
+      );
+    } catch (e) {
+      // A 403 on one file can mean it is gone; only report an expired login if the session check fails too.
+      if (isAuthExpiredError(e) && !isRequestAbortedError(e)) {
+        await makeRequest(`${BASE}/api/organizations`, ses, undefined, { signal: options.signal });
+        throw new Error(`file not available: ${e.message}`);
+      }
+      throw e;
+    }
+  },
+
+  convertToMarkdown(conversation, options = {}) {
+    const assetPaths = options.assetPaths || {};
     const messages = currentBranch(conversation)
       .map((msg) => {
         const role = msg.sender === 'human' ? 'Human' : 'Assistant';
-        const text = extractText(msg.content || msg.text);
+        const text = [
+          extractText(msg.content || msg.text, assetPaths, conversation.uuid),
+          attachedFilesMarkdown(msg, assetPaths, conversation.uuid),
+        ]
+          .filter(Boolean)
+          .join('\n\n');
         return `## ${role}\n\n${text}`;
       })
       .join('\n\n');
@@ -144,7 +194,7 @@ const provider = {
   },
 };
 
-function extractText(content) {
+function extractText(content, assetPaths = {}, conversationId = '') {
   if (!content) return '';
   if (typeof content === 'string') return content;
   if (Array.isArray(content)) {
@@ -154,8 +204,15 @@ function extractText(content) {
         if (b.type === 'text') return b.text || '';
         if (b.type === 'code')
           return `\`\`\`${b.language || ''}\n${b.content || b.text || ''}\n\`\`\``;
+        if (b.type === 'tool_use' && b.name === 'present_files') return '';
         if (b.type === 'tool_use') return artifactMarkdown(b) || `*[Tool: ${b.name}]*`;
-        if (b.type === 'tool_result') return b.content ? extractText(b.content) : '';
+        if (b.type === 'tool_result' && b.name === 'present_files') {
+          return presentedFiles(b, conversationId)
+            .map((asset) => fileLink(asset, assetPaths))
+            .join('\n\n');
+        }
+        if (b.type === 'tool_result')
+          return b.content ? extractText(b.content, assetPaths, conversationId) : '';
         return '';
       })
       .filter(Boolean)
@@ -256,6 +313,112 @@ function fence(language, code) {
   return `${ticks}${language}\n${code.replace(/\n+$/, '')}\n${ticks}`;
 }
 
-provider._test = { extractText, currentBranch, artifactMarkdown, fetchStamp };
+// Files on a message. Attachments (files/files_v2): images come as claude.ai's full-size preview (the
+// original is not served), documents as their original, other uploads from the chat's file system.
+function attachedFiles(msg, conversationId) {
+  const out = new Map();
+  for (const f of [...(msg.files || []), ...(msg.files_v2 || [])]) {
+    const id = f?.file_uuid || f?.uuid;
+    if (!id || out.has(id)) continue;
+    const name = String(f.file_name || id);
+    if (f.file_kind === 'image' && (f.preview_asset?.url || f.preview_url)) {
+      out.set(id, {
+        id,
+        kind: 'image',
+        name,
+        mimeType: '',
+        sizeBytes: 0,
+        url: f.preview_asset?.url || f.preview_url,
+      });
+    } else if (f.file_kind === 'document' && f.document_asset?.url) {
+      out.set(id, {
+        id,
+        kind: 'file',
+        name,
+        mimeType: '',
+        sizeBytes: Number(f.size_bytes) || 0,
+        url: f.document_asset.url,
+      });
+    } else if (typeof f.path === 'string' && f.path.startsWith('/mnt/')) {
+      out.set(id, {
+        id,
+        kind: 'file',
+        name,
+        mimeType: '',
+        sizeBytes: Number(f.size_bytes) || 0,
+        path: f.path,
+        conversationId,
+      });
+    }
+  }
+  return [...out.values()].filter((a) => !a.url || a.url.startsWith('/api/'));
+}
+
+function presentedFiles(block, conversationId) {
+  const out = [];
+  for (const c of Array.isArray(block?.content) ? block.content : []) {
+    if (c?.type !== 'local_resource' || typeof c.file_path !== 'string') continue;
+    if (!c.file_path.startsWith('/mnt/')) continue;
+    const name = c.file_path.split('/').pop() || 'file';
+    const id = c.uuid || crypto.createHash('sha1').update(c.file_path).digest('hex').slice(0, 16);
+    out.push({
+      id,
+      kind: 'file',
+      name,
+      mimeType: '',
+      sizeBytes: 0,
+      path: c.file_path,
+      conversationId,
+    });
+  }
+  return out;
+}
+
+function messageFileAssets(msg, conversationId) {
+  const out = attachedFiles(msg, conversationId);
+  for (const b of Array.isArray(msg.content) ? msg.content : []) {
+    if (b?.type === 'tool_result' && b.name === 'present_files') {
+      out.push(...presentedFiles(b, conversationId));
+    }
+  }
+  return out;
+}
+
+function fileLink(asset, assetPaths) {
+  const label = String(asset.name).replace(/[[\]\\]/g, '\\$&');
+  const localPath = assetPaths[asset.id];
+  if (asset.kind === 'image') {
+    return localPath ? `![${label}](${encodeURI(localPath)})` : `[Image: ${label}]`;
+  }
+  return localPath ? `[File: ${label}](${encodeURI(localPath)})` : `[File: ${label}]`;
+}
+
+function attachedFilesMarkdown(msg, assetPaths, conversationId) {
+  return attachedFiles(msg, conversationId)
+    .map((asset) => fileLink(asset, assetPaths))
+    .join('\n\n');
+}
+
+// The organization a session's chats belong to (the same one fetchConversations lists), looked up once.
+const orgIds = new WeakMap();
+async function orgIdFor(ses, options = {}) {
+  if (ses && orgIds.has(ses)) return orgIds.get(ses);
+  const orgs = await makeRequest(`${BASE}/api/organizations`, ses, undefined, {
+    signal: options.signal,
+  });
+  const id = orgs?.[0]?.uuid;
+  if (!id) throw new Error('no claude.ai organization');
+  if (ses) orgIds.set(ses, id);
+  return id;
+}
+
+provider._test = {
+  extractText,
+  currentBranch,
+  artifactMarkdown,
+  fetchStamp,
+  attachedFiles,
+  presentedFiles,
+};
 
 module.exports = provider;
