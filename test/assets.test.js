@@ -174,3 +174,18 @@ test('a file keeps its name, is checked by size, and is reused once saved', asyn
     fs.rmSync(vault, { recursive: true, force: true });
   }
 });
+
+test('untyped images in other formats are kept under the type their bytes show', () => {
+  const heic = Buffer.concat([
+    Buffer.from([0, 0, 0, 24]),
+    Buffer.from('ftypheic'),
+    Buffer.alloc(8),
+  ]);
+  assert.equal(detectImageMime(heic), 'image/heic');
+  assert.equal(
+    detectImageMime(Buffer.from('<?xml version="1.0"?>\n<svg xmlns="x"></svg>')),
+    'image/svg+xml',
+  );
+  assert.equal(detectImageMime(Buffer.from([0x49, 0x49, 0x2a, 0x00, 1, 2])), 'image/tiff');
+  assert.equal(detectImageMime(Buffer.from('<html>not an image</html>')), '');
+});

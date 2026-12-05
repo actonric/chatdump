@@ -263,6 +263,27 @@ async function syncAccount(accountId, onStatus, options = {}) {
 
       const failedConversations = addProviderFailures(failureDetails, fetchResult?.failed);
 
+      if (typeof provider.backupProjects === 'function' && !abortController.signal.aborted) {
+        try {
+          const projects = await withVaultAccessAsync(accountId, () =>
+            provider.backupProjects(ses, {
+              vaultPath,
+              accountKey,
+              signal: abortController.signal,
+            }),
+          );
+          appendLog(accountId, {
+            level: projects.skipped.length ? 'error' : 'info',
+            message: `Projects: ${projects.projects} saved, ${projects.written} file(s) changed${
+              projects.skipped.length ? `; not saved: ${projects.skipped.join('; ')}` : ''
+            }`,
+          });
+        } catch (e) {
+          if (abortController.signal.aborted) throw e;
+          appendLog(accountId, { level: 'error', message: `Project backup failed: ${e.message}` });
+        }
+      }
+
       const now = new Date().toISOString();
       const msg = syncSummaryMessage({
         stopped: abortController.signal.aborted,

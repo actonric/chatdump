@@ -8,6 +8,10 @@ const {
 const { conversationFilename, conversationMarkdown } = require('./markdown');
 const { sleep } = require('../sleep');
 const crypto = require('node:crypto');
+const fs = require('node:fs');
+const nodePath = require('node:path');
+const { atomicWriteFileSync } = require('../atomic-write');
+const { sanitizeAccountKey } = require('../path-utils');
 
 const BASE = 'https://claude.ai';
 
@@ -29,7 +33,7 @@ const provider = {
   subdir: 'claude',
   cookieName: 'sessionKey',
   meEndpoint: `${BASE}/api/bootstrap`,
-  parserVersion: 7,
+  parserVersion: 8,
 
   getId(conversation) {
     return conversation?.uuid || '';
@@ -123,8 +127,13 @@ const provider = {
   // presented (present_files). materializeConversationAssets downloads them; convertToMarkdown links them.
   extractDocument(conversation) {
     const assets = new Map();
-    for (const msg of currentBranch(conversation)) {
+    const branch = currentBranch(conversation);
+    const presented = presentedPaths(branch);
+    for (const msg of branch) {
       for (const asset of messageFileAssets(msg, conversation.uuid)) assets.set(asset.id, asset);
+      for (const asset of madeFiles(msg, conversation.uuid, presented)) {
+        if (!assets.has(asset.id)) assets.set(asset.id, asset);
+      }
     }
     return { assets: [...assets.values()] };
   },
@@ -159,14 +168,27 @@ const provider = {
     }
   },
 
+  // Knowledge in the Projects this account created (not ones others share with it): the instructions,
+  // text documents and uploaded files, under <account>/projects/<name>-<id>/. Returns counts.
+  backupProjects(ses, options = {}) {
+    return backupProjectsWith(makeRequest, ses, options);
+  },
+
   convertToMarkdown(conversation, options = {}) {
     const assetPaths = options.assetPaths || {};
-    const messages = currentBranch(conversation)
+    const branch = currentBranch(conversation);
+    const presented = presentedPaths(branch);
+    const messages = branch
       .map((msg) => {
         const role = msg.sender === 'human' ? 'Human' : 'Assistant';
         const text = [
           extractText(msg.content || msg.text, assetPaths, conversation.uuid),
           attachedFilesMarkdown(msg, assetPaths, conversation.uuid),
+          // Files Claude wrote but never presented: linked only when they could still be downloaded.
+          madeFiles(msg, conversation.uuid, presented)
+            .filter((asset) => assetPaths[asset.id])
+            .map((asset) => fileLink(asset, assetPaths))
+            .join('\n\n'),
         ]
           .filter(Boolean)
           .join('\n\n');
@@ -406,6 +428,45 @@ function messageFileAssets(msg, conversationId) {
   return out;
 }
 
+// Output files Claude named in its tool calls (for example a script writing a PDF) that it never
+// presented. They may or may not exist; a missing one is left out rather than shown as a placeholder.
+const OUTPUT_PATH =
+  /\/mnt\/user-data\/outputs\/[^\s"'`\\)<>|;]+\.(?:pdf|docx|xlsx|pptx|png|jpe?g|gif|webp|zip|csv|mp4|mov|mp3|wav)\b/gi;
+
+function presentedPaths(branch) {
+  const paths = new Set();
+  for (const msg of branch) {
+    for (const b of Array.isArray(msg.content) ? msg.content : []) {
+      if (b?.type === 'tool_result' && b.name === 'present_files') {
+        for (const asset of presentedFiles(b, '')) paths.add(asset.path);
+      }
+    }
+  }
+  return paths;
+}
+
+function madeFiles(msg, conversationId, presented) {
+  const out = new Map();
+  for (const b of Array.isArray(msg.content) ? msg.content : []) {
+    if (b?.type !== 'tool_use' || b.name === 'present_files') continue;
+    for (const match of JSON.stringify(b.input || {}).matchAll(OUTPUT_PATH)) {
+      const filePath = match[0];
+      if (presented.has(filePath) || out.has(filePath)) continue;
+      const id = `out_${crypto.createHash('sha1').update(filePath).digest('hex').slice(0, 16)}`;
+      out.set(filePath, {
+        id,
+        kind: 'file',
+        name: filePath.split('/').pop(),
+        mimeType: '',
+        sizeBytes: 0,
+        path: filePath,
+        conversationId,
+      });
+    }
+  }
+  return [...out.values()];
+}
+
 function fileLink(asset, assetPaths) {
   const label = String(asset.name).replace(/[[\]\\]/g, '\\$&');
   const localPath = assetPaths[asset.id];
@@ -421,11 +482,104 @@ function attachedFilesMarkdown(msg, assetPaths, conversationId) {
     .join('\n\n');
 }
 
+function safeName(value) {
+  const name = String(value || 'file')
+    .replace(/[\\/:*?"<>|]/g, '_')
+    .replace(/\p{Cc}/gu, '_')
+    .replace(/^\.+/, '')
+    .trim()
+    .slice(0, 150);
+  return name || 'file';
+}
+
+function projectDir(vaultPath, accountKey, project) {
+  const folder = `${safeName(project.name || 'project').slice(0, 80)}-${String(project.uuid).slice(0, 8)}`;
+  return nodePath.join(
+    vaultPath,
+    provider.subdir,
+    sanitizeAccountKey(accountKey),
+    'projects',
+    folder,
+  );
+}
+
+function writeIfChanged(dir, name, data) {
+  const target = nodePath.join(dir, name);
+  if (nodePath.dirname(target) !== dir) throw new Error(`bad project file name: ${name}`);
+  if (fs.existsSync(target) && fs.readFileSync(target).equals(data)) return false;
+  fs.mkdirSync(dir, { recursive: true });
+  atomicWriteFileSync(target, data);
+  return true;
+}
+
+// Kept apart from the provider so a test can stand in for claude.ai.
+async function backupProjectsWith(request, ses, options = {}) {
+  const { vaultPath, accountKey, signal } = options;
+  const orgId = await orgIdFor(ses, { signal }, request);
+  const bootstrap = await request(`${BASE}/api/bootstrap`, ses, undefined, { signal });
+  const me = bootstrap?.account?.uuid;
+  if (!me) throw new Error('could not tell which account this is');
+  const projects = await request(
+    `${BASE}/api/organizations/${orgId}/projects?limit=1000`,
+    ses,
+    undefined,
+    { signal },
+  );
+  const result = { projects: 0, written: 0, skipped: [] };
+  for (const p of Array.isArray(projects) ? projects : []) {
+    if (p?.creator?.uuid !== me || !p.uuid) continue;
+    if (signal?.aborted) break;
+    result.projects++;
+    const base = `${BASE}/api/organizations/${orgId}/projects/${encodeURIComponent(p.uuid)}`;
+    const [full, docs, files] = await Promise.all([
+      request(base, ses, undefined, { signal }),
+      request(`${base}/docs`, ses, undefined, { signal }),
+      request(`${base}/files`, ses, undefined, { signal }),
+    ]);
+    const dir = projectDir(vaultPath, accountKey, p);
+    const lines = [`# ${p.name || 'Untitled project'}`, ''];
+    if (p.description) lines.push(p.description, '');
+    if (full?.prompt_template) lines.push('## Instructions', '', full.prompt_template, '');
+    lines.push('## Knowledge', '');
+    for (const doc of Array.isArray(docs) ? docs : []) {
+      const name = safeName(doc.file_name || doc.uuid);
+      if (writeIfChanged(dir, name, Buffer.from(String(doc.content ?? ''), 'utf8')))
+        result.written++;
+      lines.push(`- [${name}](${encodeURI(name)})`);
+    }
+    for (const f of Array.isArray(files) ? files : []) {
+      const name = safeName(f.file_name || f.file_uuid);
+      const url = f.document_asset?.url || f.preview_asset?.url || f.preview_url;
+      if (!url || !String(url).startsWith('/api/')) {
+        lines.push(`- ${name} (claude.ai offers no download for this file)`);
+        result.skipped.push(`${p.name}: ${name}`);
+        continue;
+      }
+      try {
+        const target = nodePath.join(dir, name);
+        if (!fs.existsSync(target)) {
+          const download = await provider.downloadAsset(ses, { url }, { signal });
+          if (writeIfChanged(dir, name, download.data)) result.written++;
+        }
+        lines.push(`- [${name}](${encodeURI(name)})`);
+      } catch (e) {
+        if (shouldRethrowProviderError(e, signal)) throw e;
+        lines.push(`- ${name} (download failed)`);
+        result.skipped.push(`${p.name}: ${name}: ${e.message}`);
+      }
+    }
+    if (writeIfChanged(dir, 'project.md', Buffer.from(`${lines.join('\n')}\n`, 'utf8'))) {
+      result.written++;
+    }
+  }
+  return result;
+}
+
 // The organization a session's chats belong to (the same one fetchConversations lists), looked up once.
 const orgIds = new WeakMap();
-async function orgIdFor(ses, options = {}) {
+async function orgIdFor(ses, options = {}, request = makeRequest) {
   if (ses && orgIds.has(ses)) return orgIds.get(ses);
-  const orgs = await makeRequest(`${BASE}/api/organizations`, ses, undefined, {
+  const orgs = await request(`${BASE}/api/organizations`, ses, undefined, {
     signal: options.signal,
   });
   const id = orgs?.[0]?.uuid;
@@ -441,6 +595,8 @@ provider._test = {
   fetchStamp,
   attachedFiles,
   presentedFiles,
+  madeFiles,
+  backupProjectsWith,
 };
 
 module.exports = provider;

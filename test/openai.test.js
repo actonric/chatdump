@@ -386,7 +386,7 @@ test('convertToMarkdown and makeFilename keep the ChatGPT archive format', () =>
       'model: gpt-5',
       'source: chatgpt',
       'id: "aaaabbbb-cccc-dddd-eeee-ffff00001111"',
-      'parser_version: 9',
+      'parser_version: 10',
       '---',
       '',
       '## User',
@@ -405,7 +405,7 @@ test('convertToMarkdown and makeFilename keep the ChatGPT archive format', () =>
 test('a bare ChatGPT conversation still writes created and updated', () => {
   assert.equal(
     openai.convertToMarkdown({ mapping: {} }),
-    '---\ntitle: "Untitled"\ncreated: \nupdated: \nsource: chatgpt\nid: ""\nparser_version: 9\n---\n\n\n',
+    '---\ntitle: "Untitled"\ncreated: \nupdated: \nsource: chatgpt\nid: ""\nparser_version: 10\n---\n\n\n',
   );
   assert.equal(openai.makeFilename({}).slice(10), '_untitled_.md');
 });
@@ -428,7 +428,7 @@ test('assetFromPart keeps images with no mime type and older file-service pointe
     assetFromPart({
       content_type: 'image_asset_pointer',
       asset_pointer: 'sediment://file_abc',
-      mime_type: 'image/heic',
+      mime_type: 'image/x-icon',
     }),
     null,
   );
@@ -567,4 +567,59 @@ test('only typed images are held to their recorded size; files carry their conve
   );
   assert.equal(doc.conversationId, 'conv-1');
   assert.equal(doc.gizmoId, 'g-p-123');
+});
+
+test('voice recordings become linked files beside their transcript', () => {
+  const result = extractDocument(
+    [
+      {
+        id: 'u1',
+        author: { role: 'user' },
+        content: {
+          content_type: 'multimodal_text',
+          parts: [
+            { content_type: 'audio_transcription', text: 'Hello there' },
+            {
+              content_type: 'real_time_user_audio_video_asset_pointer',
+              audio_asset_pointer: { asset_pointer: 'sediment://file_aud1', format: 'wav' },
+            },
+          ],
+        },
+      },
+    ],
+    'conv-1',
+  );
+  const [audio] = result.assets;
+  assert.deepEqual(
+    [audio.name, audio.fileId, audio.conversationId],
+    ['file_aud1.wav', 'file_aud1', 'conv-1'],
+  );
+  assert.equal(renderTurns(result.turns, {}), '## User\n\nHello there');
+  assert.equal(
+    renderTurns(result.turns, { file_aud1: 'assets/conv-1/file_aud1-file_aud1.wav' }),
+    '## User\n\nHello there\n\n[Recording](assets/conv-1/file_aud1-file_aud1.wav)',
+  );
+});
+
+test('a canvas links its current ChatGPT copy under its last appearance', () => {
+  const result = extractDocument(
+    [
+      canvasCall('canmore.create_textdoc', { name: 'n', type: 'document', content: 'v1' }),
+      canvasReply({ textdoc_id: 'td9', version: 1, title: 'Plan' }),
+      canvasCall('canmore.update_textdoc', { updates: [{ pattern: '.*', replacement: 'v2' }] }),
+      canvasReply({ textdoc_id: 'td9', version: 2 }),
+    ],
+    'conv-1',
+  );
+  const asset = result.assets.find((a) => a.textdoc);
+  assert.deepEqual(
+    [asset.id, asset.name, asset.textdoc.textdocId],
+    ['canvas_td9', 'Plan.md', 'td9'],
+  );
+  const md = renderTurns(result.turns, { canvas_td9: 'assets/conv-1/canvas_td9-Plan.md' });
+  assert.equal((md.match(/Canvas as saved in ChatGPT/g) || []).length, 1);
+  assert.match(
+    md,
+    /v2\n```+\n\n\[Canvas as saved in ChatGPT, with any hand edits\]\(assets\/conv-1\/canvas_td9-Plan\.md\)$/,
+  );
 });

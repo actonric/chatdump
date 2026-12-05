@@ -56,7 +56,7 @@ test('convertToMarkdown and makeFilename keep the Claude archive format', () => 
       'model: claude-opus-4',
       'source: claude',
       'id: "11112222-3333-4444-5555-666677778888"',
-      'parser_version: 7',
+      'parser_version: 8',
       '---',
       '',
       '## Human',
@@ -75,7 +75,7 @@ test('convertToMarkdown and makeFilename keep the Claude archive format', () => 
 test('a bare Claude conversation still writes created, updated and no model', () => {
   assert.equal(
     claude.convertToMarkdown({ chat_messages: [] }),
-    '---\ntitle: "Untitled"\ncreated: \nupdated: \nsource: claude\nid: ""\nparser_version: 7\n---\n\n\n',
+    '---\ntitle: "Untitled"\ncreated: \nupdated: \nsource: claude\nid: ""\nparser_version: 8\n---\n\n\n',
   );
   assert.equal(claude.makeFilename({}).slice(10), '_untitled_.md');
 });
@@ -322,4 +322,97 @@ test('Claude pasted text is saved as a text file and linked', async () => {
   });
   assert.match(md, /\[File: Pasted text\.txt\]/);
   assert.match(md, /\[File: notes\.md\]\(assets\/c1\/x-notes\.md\)/);
+});
+
+test('output files Claude wrote but never presented are fetched and linked only if saved', () => {
+  const conv = {
+    uuid: 'c1',
+    current_leaf_message_uuid: 'm1',
+    chat_messages: [
+      {
+        uuid: 'm1',
+        sender: 'assistant',
+        content: [
+          {
+            type: 'tool_use',
+            name: 'bash_tool',
+            input: {
+              command:
+                'python make.py > /mnt/user-data/outputs/Report.pdf && cp a /mnt/user-data/outputs/kept.docx',
+            },
+          },
+          {
+            type: 'tool_result',
+            name: 'present_files',
+            content: [
+              { type: 'local_resource', file_path: '/mnt/user-data/outputs/kept.docx', uuid: 'p1' },
+            ],
+          },
+          { type: 'text', text: 'Done.' },
+        ],
+      },
+    ],
+  };
+  const assets = claude.extractDocument(conv).assets;
+  const made = assets.filter((a) => a.id.startsWith('out_'));
+  assert.deepEqual(
+    made.map((a) => a.path),
+    ['/mnt/user-data/outputs/Report.pdf'],
+  );
+  assert.doesNotMatch(claude.convertToMarkdown(conv, { assetPaths: {} }), /Report\.pdf/);
+  assert.match(
+    claude.convertToMarkdown(conv, { assetPaths: { [made[0].id]: 'assets/c1/x-Report.pdf' } }),
+    /\[File: Report\.pdf\]\(assets\/c1\/x-Report\.pdf\)/,
+  );
+});
+
+test('backupProjects saves only the projects this account created', async () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const request = require('../src/providers/request');
+  const vault = fs.mkdtempSync(path.join(os.tmpdir(), 'chatdump-projects-'));
+  const original = { makeRequest: request.makeRequest };
+  // backupProjects reaches claude.ai through these two functions; answer from a fixture instead.
+  const answers = {
+    '/api/organizations': [{ uuid: 'org1' }],
+    '/api/bootstrap': { account: { uuid: 'me' } },
+    '/api/organizations/org1/projects?limit=1000': [
+      { uuid: 'p-mine-1234', name: 'Mine', creator: { uuid: 'me' } },
+      { uuid: 'p-theirs', name: 'Theirs', creator: { uuid: 'someone' } },
+    ],
+    '/api/organizations/org1/projects/p-mine-1234': { prompt_template: 'Be brief.' },
+    '/api/organizations/org1/projects/p-mine-1234/docs': [
+      { file_name: 'notes.md', content: '# N' },
+    ],
+    '/api/organizations/org1/projects/p-mine-1234/files': [
+      { file_name: 'data.csv', path: '/mnt/user-data/uploads/data.csv' },
+    ],
+  };
+  const calls = [];
+  const fakeMake = async (url) => {
+    const key = url.replace('https://claude.ai', '');
+    calls.push(key);
+    if (!(key in answers)) throw new Error(`unexpected ${key}`);
+    return answers[key];
+  };
+  try {
+    const result = await claude._test.backupProjectsWith(
+      fakeMake,
+      {},
+      { vaultPath: vault, accountKey: 'a@b.c' },
+    );
+    assert.equal(result.projects, 1);
+    assert.deepEqual(result.skipped, ['Mine: data.csv']);
+    const dir = path.join(vault, 'claude', 'a@b.c', 'projects', 'Mine-p-mine-1');
+    assert.equal(fs.readFileSync(path.join(dir, 'notes.md'), 'utf8'), '# N');
+    assert.match(
+      fs.readFileSync(path.join(dir, 'project.md'), 'utf8'),
+      /## Instructions\n\nBe brief\./,
+    );
+    assert.ok(!calls.some((c) => c.includes('p-theirs')));
+  } finally {
+    Object.assign(request, original);
+    fs.rmSync(vault, { recursive: true, force: true });
+  }
 });
