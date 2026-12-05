@@ -153,7 +153,7 @@ function writeAsset(vaultPath, providerSubdir, accountKey, conversationId, asset
       `Image MIME mismatch for ${asset.id}: expected ${expectedMime}, got ${detectedMime}`,
     );
   }
-  if (responseMime.startsWith('image/') && responseMime !== detectedMime) {
+  if (expectedMime && responseMime.startsWith('image/') && responseMime !== detectedMime) {
     throw new Error(
       `Image response MIME mismatch for ${asset.id}: response ${responseMime}, got ${detectedMime}`,
     );

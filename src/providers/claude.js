@@ -29,7 +29,7 @@ const provider = {
   subdir: 'claude',
   cookieName: 'sessionKey',
   meEndpoint: `${BASE}/api/bootstrap`,
-  parserVersion: 6,
+  parserVersion: 7,
 
   getId(conversation) {
     return conversation?.uuid || '';
@@ -334,12 +334,13 @@ function attachedFiles(msg, conversationId) {
         url: f.preview_asset?.url || f.preview_url,
       });
     } else if (f.file_kind === 'document' && f.document_asset?.url) {
+      // document_pdf is claude.ai's PDF rendering of the upload, not always the uploaded bytes: no size check.
       out.set(id, {
         id,
         kind: 'file',
         name,
         mimeType: '',
-        sizeBytes: Number(f.size_bytes) || 0,
+        sizeBytes: 0,
         url: f.document_asset.url,
       });
     } else if (typeof f.path === 'string' && f.path.startsWith('/mnt/')) {
