@@ -56,7 +56,7 @@ test('convertToMarkdown and makeFilename keep the Claude archive format', () => 
       'model: claude-opus-4',
       'source: claude',
       'id: "11112222-3333-4444-5555-666677778888"',
-      'parser_version: 6',
+      'parser_version: 7',
       '---',
       '',
       '## Human',
@@ -75,7 +75,7 @@ test('convertToMarkdown and makeFilename keep the Claude archive format', () => 
 test('a bare Claude conversation still writes created, updated and no model', () => {
   assert.equal(
     claude.convertToMarkdown({ chat_messages: [] }),
-    '---\ntitle: "Untitled"\ncreated: \nupdated: \nsource: claude\nid: ""\nparser_version: 6\n---\n\n\n',
+    '---\ntitle: "Untitled"\ncreated: \nupdated: \nsource: claude\nid: ""\nparser_version: 7\n---\n\n\n',
   );
   assert.equal(claude.makeFilename({}).slice(10), '_untitled_.md');
 });

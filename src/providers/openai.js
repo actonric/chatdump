@@ -22,7 +22,7 @@ const provider = {
   cookieName: '__Secure-next-auth.session-token',
   cookiePrefix: true,
   meEndpoint: null, // We use cookies + /api/auth/session instead
-  parserVersion: 8,
+  parserVersion: 9,
 
   getId(conversation) {
     return conversation?.conversation_id || conversation?.id || '';
@@ -731,7 +731,8 @@ async function downloadFile(ses, asset, options = {}) {
     }
     const downloadUrl = resolved?.download_url || resolved?.url;
     if (!downloadUrl) throw new Error(`no download link (${resolved?.status || 'unknown status'})`);
-    const validatedUrl = validateAssetDownloadUrl(downloadUrl);
+    // The Project download answer can carry a relative link (/backend-api/…).
+    const validatedUrl = validateAssetDownloadUrl(new URL(downloadUrl, BASE).toString());
     return await makeBinaryRequest(
       validatedUrl,
       ses,
