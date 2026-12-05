@@ -386,7 +386,7 @@ test('convertToMarkdown and makeFilename keep the ChatGPT archive format', () =>
       'model: gpt-5',
       'source: chatgpt',
       'id: "aaaabbbb-cccc-dddd-eeee-ffff00001111"',
-      'parser_version: 7',
+      'parser_version: 8',
       '---',
       '',
       '## User',
@@ -405,7 +405,7 @@ test('convertToMarkdown and makeFilename keep the ChatGPT archive format', () =>
 test('a bare ChatGPT conversation still writes created and updated', () => {
   assert.equal(
     openai.convertToMarkdown({ mapping: {} }),
-    '---\ntitle: "Untitled"\ncreated: \nupdated: \nsource: chatgpt\nid: ""\nparser_version: 7\n---\n\n\n',
+    '---\ntitle: "Untitled"\ncreated: \nupdated: \nsource: chatgpt\nid: ""\nparser_version: 8\n---\n\n\n',
   );
   assert.equal(openai.makeFilename({}).slice(10), '_untitled_.md');
 });
@@ -545,4 +545,26 @@ test('uploaded documents and code-interpreter files become linked file assets', 
   assert.match(md, new RegExp(`\\[the chart\\]\\(assets/conv-1/${chart.id}-chart\\.png\\)`));
   assert.match(md, /\[data\]\(sandbox:\/mnt\/data\/out\.csv\)/, 'an unsaved file keeps its link');
   assert.doesNotMatch(md, /photo\.png/);
+});
+
+test('only typed images are held to their recorded size; files carry their conversation and Project', () => {
+  const { assetFromPart, attachmentAssets } = _test;
+  const base = {
+    content_type: 'image_asset_pointer',
+    asset_pointer: 'sediment://file_a',
+    size_bytes: 10,
+  };
+  assert.equal(assetFromPart(base).sizeBytes, 0);
+  assert.equal(assetFromPart({ ...base, mime_type: 'image/png' }).sizeBytes, 10);
+  const [doc] = attachmentAssets(
+    {
+      metadata: {
+        attachments: [{ id: 'file_d', name: 'r.docx', mime_type: 'application/msword' }],
+      },
+    },
+    'conv-1',
+    'g-p-123',
+  );
+  assert.equal(doc.conversationId, 'conv-1');
+  assert.equal(doc.gizmoId, 'g-p-123');
 });

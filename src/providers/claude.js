@@ -29,7 +29,7 @@ const provider = {
   subdir: 'claude',
   cookieName: 'sessionKey',
   meEndpoint: `${BASE}/api/bootstrap`,
-  parserVersion: 5,
+  parserVersion: 6,
 
   getId(conversation) {
     return conversation?.uuid || '';
@@ -144,7 +144,7 @@ const provider = {
         {
           signal: options.signal,
           timeoutMs: options.timeoutMs || 120000,
-          maxBytes: options.maxBytes || 50 * 1024 * 1024,
+          maxBytes: options.maxBytes || 250 * 1024 * 1024,
           allowedHosts: ['claude.ai'],
           accept: '*/*',
         },

@@ -22,7 +22,7 @@ const provider = {
   cookieName: '__Secure-next-auth.session-token',
   cookiePrefix: true,
   meEndpoint: null, // We use cookies + /api/auth/session instead
-  parserVersion: 7,
+  parserVersion: 8,
 
   getId(conversation) {
     return conversation?.conversation_id || conversation?.id || '';
@@ -33,7 +33,7 @@ const provider = {
       conversation.mapping || {},
       conversation.current_node,
     );
-    return extractDocument(pathMessages, provider.getId(conversation));
+    return extractDocument(pathMessages, provider.getId(conversation), conversation.gizmo_id);
   },
 
   // Extract account info from cookies (primary method)
@@ -409,7 +409,11 @@ const provider = {
       conversation.mapping || {},
       conversation.current_node,
     );
-    const document = extractDocument(pathMessages, provider.getId(conversation));
+    const document = extractDocument(
+      pathMessages,
+      provider.getId(conversation),
+      conversation.gizmo_id,
+    );
     const body = renderTurns(document.turns, options.assetPaths || {});
 
     // `updated` is the newest message time: the listing's update_time also
@@ -566,7 +570,12 @@ function assetFromPart(part) {
     id: match[1] || match[2],
     pointer,
     mimeType,
-    sizeBytes: Number.isSafeInteger(part.size_bytes) && part.size_bytes > 0 ? part.size_bytes : 0,
+    // size_bytes is the uploaded original; for untyped images ChatGPT serves a re-encoded copy of
+    // another size, so only typed images are held to it.
+    sizeBytes:
+      mimeType && Number.isSafeInteger(part.size_bytes) && part.size_bytes > 0
+        ? part.size_bytes
+        : 0,
     width: Number.isSafeInteger(part.width) && part.width > 0 ? part.width : null,
     height: Number.isSafeInteger(part.height) && part.height > 0 ? part.height : null,
   };
@@ -643,7 +652,7 @@ function appendUniqueImage(turn, imagePart) {
 const SANDBOX_LINK = /sandbox:(\/mnt\/data\/[^\s)"'\]]+)/g;
 const FILE_ID = /^file[-_][A-Za-z0-9_-]+$/;
 
-function attachmentAssets(message) {
+function attachmentAssets(message, conversationId = '', gizmoId = '') {
   const out = [];
   for (const a of message?.metadata?.attachments || []) {
     const mime = String(a?.mime_type || '').toLowerCase();
@@ -654,6 +663,8 @@ function attachmentAssets(message) {
       id: a.id,
       kind: 'file',
       fileId: a.id,
+      conversationId,
+      gizmoId: gizmoId || '',
       name: name || a.id,
       mimeType: mime,
       sizeBytes: Number.isSafeInteger(a.size) && a.size > 0 ? a.size : 0,
@@ -694,11 +705,30 @@ async function downloadFile(ses, asset, options = {}) {
     ? `${BASE}/backend-api/conversation/${encodeURIComponent(asset.sandbox.conversationId)}/interpreter/download?message_id=${encodeURIComponent(asset.sandbox.messageId)}&sandbox_path=${encodeURIComponent(asset.sandbox.path)}`
     : `${BASE}/backend-api/files/${encodeURIComponent(asset.fileId)}/download`;
   try {
-    const resolved = await makeRequest(resolveUrl, ses, headers, {
-      signal: options.signal,
-      timeoutMs: options.timeoutMs || 60000,
-      redactSecrets: true,
-    });
+    let resolved;
+    try {
+      resolved = await makeRequest(resolveUrl, ses, headers, {
+        signal: options.signal,
+        timeoutMs: options.timeoutMs || 60000,
+        redactSecrets: true,
+      });
+    } catch (e) {
+      if (asset.sandbox || isRequestAbortedError(e)) throw e;
+      resolved = null;
+      if (!isAuthExpiredError(e) && ![404, 422].includes(e.statusCode)) throw e;
+    }
+    // Files in a Project or a GPT are refused or "not found" at /files/<id>/download; the web app asks
+    // for them with the conversation (and Project) they belong to.
+    if (!asset.sandbox && !(resolved?.download_url || resolved?.url) && asset.conversationId) {
+      const query = new URLSearchParams({ conversation_id: asset.conversationId, inline: 'false' });
+      if (asset.gizmoId) query.set('gizmo_id', asset.gizmoId);
+      resolved = await makeRequest(
+        `${BASE}/backend-api/files/download/${encodeURIComponent(asset.fileId)}?${query}`,
+        ses,
+        headers,
+        { signal: options.signal, timeoutMs: options.timeoutMs || 60000, redactSecrets: true },
+      );
+    }
     const downloadUrl = resolved?.download_url || resolved?.url;
     if (!downloadUrl) throw new Error(`no download link (${resolved?.status || 'unknown status'})`);
     const validatedUrl = validateAssetDownloadUrl(downloadUrl);
@@ -709,7 +739,7 @@ async function downloadFile(ses, asset, options = {}) {
       {
         signal: options.signal,
         timeoutMs: options.timeoutMs || 120000,
-        maxBytes: options.maxBytes || 50 * 1024 * 1024,
+        maxBytes: options.maxBytes || 250 * 1024 * 1024,
         allowedHosts: ['chatgpt.com'],
         allowedHostSuffixes: ['oaiusercontent.com'],
         accept: '*/*',
@@ -748,12 +778,15 @@ function pythonRegExp(pattern, multiple) {
 
 function expandPythonReplacement(replacement, match) {
   const groups = match.groups || {};
-  return String(replacement).replace(/\\(?:g<([^>]+)>|(\d{1,2})|(\\))/g, (_all, ref, num, slash) => {
-    if (slash) return '\\';
-    const key = ref ?? num;
-    const value = /^\d+$/.test(key) ? match[Number(key)] : groups[key];
-    return value ?? '';
-  });
+  return String(replacement).replace(
+    /\\(?:g<([^>]+)>|(\d{1,2})|(\\))/g,
+    (_all, ref, num, slash) => {
+      if (slash) return '\\';
+      const key = ref ?? num;
+      const value = /^\d+$/.test(key) ? match[Number(key)] : groups[key];
+      return value ?? '';
+    },
+  );
 }
 
 function applyCanvasUpdates(content, updates) {
@@ -789,7 +822,7 @@ function canvasPart(doc, action, note) {
   };
 }
 
-function extractDocument(messages, conversationId = '') {
+function extractDocument(messages, conversationId = '', gizmoId = '') {
   const turns = [];
   const assets = new Map();
   const canvases = [];
@@ -878,7 +911,7 @@ function extractDocument(messages, conversationId = '') {
       for (const asset of extracted.assets) assets.set(asset.id, asset);
       for (const asset of links) assets.set(asset.id, asset);
       if (role === 'user') {
-        for (const asset of attachmentAssets(message)) {
+        for (const asset of attachmentAssets(message, conversationId, gizmoId)) {
           assets.set(asset.id, asset);
           turn.parts.push({ type: 'file', assetId: asset.id, name: asset.name });
         }
