@@ -136,6 +136,12 @@ test('Cowork sessions: all events kept, later syncs fetch only new events', asyn
       },
     },
     {
+      uuid: 'e2b',
+      type: 'user',
+      isSynthetic: true,
+      message: { content: 'Base directory for this skill' },
+    },
+    {
       uuid: 'e3',
       type: 'assistant',
       parent_tool_use_id: 'toolu_1',
@@ -160,7 +166,7 @@ test('Cowork sessions: all events kept, later syncs fetch only new events', asyn
   let md = fs.readFileSync(path.join(dir, 'session.md'), 'utf8');
   assert.match(md, /## User\n\nPlan the roadmap/);
   assert.match(md, /Here is a plan\.\n\n\*\[Tool: Read\]\*/);
-  assert.doesNotMatch(md, /system-reminder|sub-agent/);
+  assert.doesNotMatch(md, /system-reminder|sub-agent|Base directory/);
 
   // Nothing new: no events are fetched.
   urls.length = 0;
@@ -173,7 +179,7 @@ test('Cowork sessions: all events kept, later syncs fetch only new events', asyn
   urls.length = 0;
   await extras.backupCowork(request, {}, opts);
   assert.ok(urls.some((u) => u.includes('after_id=e3')));
-  assert.equal(extras._test.readEvents(path.join(dir, 'events.jsonl.gz')).length, 4);
+  assert.equal(extras._test.readEvents(path.join(dir, 'events.jsonl.gz')).length, 5);
   md = fs.readFileSync(path.join(dir, 'session.md'), 'utf8');
   assert.match(md, /Thanks/);
 });
