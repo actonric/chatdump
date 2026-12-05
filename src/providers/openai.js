@@ -22,7 +22,7 @@ const provider = {
   cookieName: '__Secure-next-auth.session-token',
   cookiePrefix: true,
   meEndpoint: null, // We use cookies + /api/auth/session instead
-  parserVersion: 9,
+  parserVersion: 10,
 
   getId(conversation) {
     return conversation?.conversation_id || conversation?.id || '';
@@ -554,7 +554,17 @@ function timestampToEpochMs(value) {
 // (DALL·E images and uploads before 2025). Both download through /backend-api/files/<id>.
 const ASSET_POINTER =
   /^(?:sediment:\/\/(file_[A-Za-z0-9_-]+)|file-service:\/\/(file-[A-Za-z0-9_-]+))$/;
-const IMAGE_MIME_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
+const IMAGE_MIME_TYPES = [
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/gif',
+  'image/heic',
+  'image/avif',
+  'image/tiff',
+  'image/bmp',
+  'image/svg+xml',
+];
 
 function assetFromPart(part) {
   if (!part || typeof part !== 'object' || part.content_type !== 'image_asset_pointer') {
@@ -633,12 +643,35 @@ function messageParts(message, options = {}) {
       parts.push({ type: 'text', text: value });
       continue;
     }
+    const audio = audioFromPart(value);
+    if (audio) {
+      assets.push(audio);
+      parts.push({ type: 'audio', assetId: audio.id });
+      continue;
+    }
     const asset = assetFromPart(value);
     if (!asset) continue;
     assets.push(asset);
     parts.push({ type: 'image', assetId: asset.id, alt, generated });
   }
   return { parts, assets };
+}
+
+// Voice chats keep each spoken turn as a recording (audio_asset_pointer, alone or inside a
+// real_time_user_audio_video_asset_pointer). It downloads like any uploaded file.
+function audioFromPart(part) {
+  if (!part || typeof part !== 'object') return null;
+  const pointer =
+    part.content_type === 'audio_asset_pointer'
+      ? part
+      : part.content_type === 'real_time_user_audio_video_asset_pointer'
+        ? part.audio_asset_pointer
+        : null;
+  const match = String(pointer?.asset_pointer || '').match(ASSET_POINTER);
+  if (!match) return null;
+  const id = match[1] || match[2];
+  const format = /^[a-z0-9]{2,5}$/i.test(String(pointer.format || '')) ? pointer.format : 'wav';
+  return { id, kind: 'file', fileId: id, name: `${id}.${format}`, mimeType: '', sizeBytes: 0 };
 }
 
 function appendUniqueImage(turn, imagePart) {
@@ -701,6 +734,7 @@ async function downloadFile(ses, asset, options = {}) {
   const token = await provider.getAccessToken(ses, { signal: options.signal });
   if (!token) throw new Error('AUTH_EXPIRED');
   const headers = { Authorization: `Bearer ${token}` };
+  if (asset.textdoc) return downloadTextdoc(ses, asset, headers, options);
   const resolveUrl = asset.sandbox
     ? `${BASE}/backend-api/conversation/${encodeURIComponent(asset.sandbox.conversationId)}/interpreter/download?message_id=${encodeURIComponent(asset.sandbox.messageId)}&sandbox_path=${encodeURIComponent(asset.sandbox.path)}`
     : `${BASE}/backend-api/files/${encodeURIComponent(asset.fileId)}/download`;
@@ -753,6 +787,24 @@ async function downloadFile(ses, asset, options = {}) {
     }
     throw e;
   }
+}
+
+// The canvas list ChatGPT's site loads for a conversation; each entry carries the current text.
+async function downloadTextdoc(ses, asset, headers, options = {}) {
+  const { conversationId, textdocId } = asset.textdoc;
+  const list = await makeRequest(
+    `${BASE}/backend-api/conversation/${encodeURIComponent(conversationId)}/textdocs`,
+    ses,
+    headers,
+    { signal: options.signal, timeoutMs: options.timeoutMs || 60000 },
+  );
+  const docs = Array.isArray(list) ? list : list?.textdocs || list?.items || [];
+  const doc = docs.find((d) => String(d?.id || d?.textdoc_id) === textdocId);
+  const content = doc?.content ?? doc?.text;
+  if (typeof content !== 'string') {
+    throw new Error(`canvas ${textdocId} not in textdocs (${docs.length} listed)`);
+  }
+  return { data: Buffer.from(content, 'utf8'), contentType: 'text/plain' };
 }
 
 // Canvas ("canmore") documents: the assistant sends create_textdoc / update_textdoc calls whose
@@ -871,6 +923,7 @@ function extractDocument(messages, conversationId = '', gizmoId = '') {
         pendingCanvas = { doc, part };
       }
       assistantTurn().parts.push(part);
+      if (pendingCanvas) pendingCanvas.doc.lastPart = part;
       continue;
     }
 
@@ -880,6 +933,7 @@ function extractDocument(messages, conversationId = '', gizmoId = '') {
     if (role === 'tool' && pendingCanvas && canvasMeta && typeof canvasMeta === 'object') {
       const { doc, part } = pendingCanvas;
       if (canvasMeta.title) doc.title = part.title = String(canvasMeta.title);
+      if (canvasMeta.textdoc_id) doc.textdocId = String(canvasMeta.textdoc_id);
       const from = Number(canvasMeta.from_version);
       if (Number.isFinite(from) && from > doc.version && !part.note) {
         part.note =
@@ -933,10 +987,50 @@ function extractDocument(messages, conversationId = '', gizmoId = '') {
     }
   }
 
+  // The canvas as ChatGPT holds it now, hand edits included: fetched once per canvas and linked
+  // under its last appearance in the chat.
+  for (const doc of canvases) {
+    if (!doc.textdocId || !conversationId || !doc.lastPart) continue;
+    const ext = doc.docType.startsWith('code/') ? codeExtension(doc.docType.slice(5)) : 'md';
+    const asset = {
+      id: `canvas_${doc.textdocId}`.replace(/[^A-Za-z0-9_-]/g, '_'),
+      kind: 'file',
+      name: `${doc.title}.${ext}`,
+      mimeType: '',
+      sizeBytes: 0,
+      textdoc: { conversationId, textdocId: doc.textdocId },
+    };
+    assets.set(asset.id, asset);
+    doc.lastPart.latestAssetId = asset.id;
+  }
+  for (const asset of assets.values()) {
+    if (asset.kind === 'file' && !asset.conversationId) asset.conversationId = conversationId;
+  }
+
   return {
     turns: turns.map(({ role, parts }) => ({ role, parts })),
     assets: [...assets.values()],
   };
+}
+
+function codeExtension(language) {
+  const map = {
+    python: 'py',
+    javascript: 'js',
+    typescript: 'ts',
+    react: 'jsx',
+    html: 'html',
+    css: 'css',
+    java: 'java',
+    go: 'go',
+    rust: 'rs',
+    ruby: 'rb',
+    php: 'php',
+    sql: 'sql',
+    bash: 'sh',
+    json: 'json',
+  };
+  return map[language] || 'txt';
 }
 
 function escapeMarkdownAlt(value) {
@@ -957,13 +1051,17 @@ function linkSandboxFiles(part, assetPaths) {
 }
 
 // The canvas goes in a fence so its own headings don't read as chat turns.
-function renderCanvas(part) {
+function renderCanvas(part, assetPaths = {}) {
   const lang = part.docType.startsWith('code/') ? part.docType.slice(5) : 'markdown';
   const longest = Math.max(2, ...(part.content.match(/`+/g) || []).map((run) => run.length));
   const fence = '`'.repeat(longest + 1);
   const head = `**Canvas ${part.action}: ${part.title}**`;
   const note = part.note ? `\n\n_${part.note}_` : '';
-  return `${head}${note}\n\n${fence}${lang}\n${part.content}\n${fence}`;
+  const latestPath = part.latestAssetId && assetPaths[part.latestAssetId];
+  const latest = latestPath
+    ? `\n\n[Canvas as saved in ChatGPT, with any hand edits](${encodeURI(latestPath)})`
+    : '';
+  return `${head}${note}\n\n${fence}${lang}\n${part.content}\n${fence}${latest}`;
 }
 
 function renderTurns(turns, assetPaths = {}) {
@@ -974,7 +1072,11 @@ function renderTurns(turns, assetPaths = {}) {
       const content = turn.parts
         .map((part) => {
           if (part.type === 'text') return linkSandboxFiles(part, assetPaths);
-          if (part.type === 'canvas') return renderCanvas(part);
+          if (part.type === 'canvas') return renderCanvas(part, assetPaths);
+          if (part.type === 'audio') {
+            const localPath = assetPaths[part.assetId];
+            return localPath ? `[Recording](${encodeURI(localPath)})` : null;
+          }
           if (part.type === 'file') {
             const localPath = assetPaths[part.assetId];
             const label = escapeMarkdownAlt(part.name);
@@ -1004,6 +1106,7 @@ provider._test = {
   applyCanvasUpdates,
   attachmentAssets,
   sandboxAssets,
+  audioFromPart,
   assetFromPart,
   parseAssetPointer,
   validateAssetDownloadUrl,

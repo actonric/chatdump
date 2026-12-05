@@ -9,6 +9,12 @@ const MIME_EXTENSIONS = new Map([
   ['image/jpeg', '.jpg'],
   ['image/webp', '.webp'],
   ['image/gif', '.gif'],
+  // Formats only an untyped image can turn out to be: kept by what the bytes are, not skipped.
+  ['image/heic', '.heic'],
+  ['image/avif', '.avif'],
+  ['image/tiff', '.tiff'],
+  ['image/bmp', '.bmp'],
+  ['image/svg+xml', '.svg'],
 ]);
 
 function sanitizeSegment(value) {
@@ -46,6 +52,25 @@ function detectImageMime(data) {
       data.subarray(0, 6).toString('ascii') === 'GIF89a')
   ) {
     return 'image/gif';
+  }
+  if (data.length >= 12 && data.subarray(4, 8).toString('ascii') === 'ftyp') {
+    const brand = data.subarray(8, 12).toString('ascii');
+    if (['heic', 'heix', 'heim', 'heis', 'hevc', 'hevx', 'mif1', 'msf1'].includes(brand)) {
+      return 'image/heic';
+    }
+    if (brand === 'avif' || brand === 'avis') return 'image/avif';
+  }
+  if (
+    data.length >= 4 &&
+    ((data[0] === 0x49 && data[1] === 0x49 && data[2] === 0x2a && data[3] === 0x00) ||
+      (data[0] === 0x4d && data[1] === 0x4d && data[2] === 0x00 && data[3] === 0x2a))
+  ) {
+    return 'image/tiff';
+  }
+  if (data.length >= 2 && data[0] === 0x42 && data[1] === 0x4d) return 'image/bmp';
+  const head = data.subarray(0, 512).toString('utf8').trimStart();
+  if (/^(<\?xml[^>]*>\s*)?(<!--[\s\S]*?-->\s*)*(<!DOCTYPE svg[^>]*>\s*)?<svg[\s>]/i.test(head)) {
+    return 'image/svg+xml';
   }
   return '';
 }
@@ -130,7 +155,7 @@ function findExistingAsset(vaultPath, providerSubdir, accountKey, conversationId
   const stat = fs.statSync(location.absolutePath);
   if (!stat.isFile()) return null;
   if (asset.sizeBytes > 0 && stat.size !== asset.sizeBytes) return null;
-  const header = Buffer.alloc(Math.min(12, stat.size));
+  const header = Buffer.alloc(Math.min(512, stat.size));
   const fd = fs.openSync(location.absolutePath, 'r');
   try {
     fs.readSync(fd, header, 0, header.length, 0);
