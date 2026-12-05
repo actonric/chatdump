@@ -8,6 +8,7 @@ const { sanitizeAccountKey } = require('../path-utils');
 const { shouldRethrowProviderError } = require('./request');
 
 const BASE = 'https://claude.ai';
+const RENDER_VERSION = 2;
 // The Cowork session API is the one Claude Code uses; claude.ai refuses it without these headers.
 const SESSION_HEADERS = {
   'anthropic-version': '2023-06-01',
@@ -240,7 +241,8 @@ function sessionMarkdown(session, events) {
   out.push(`- claude.ai: ${BASE}/cowork/${session.id}`, '');
   let last = '';
   for (const e of events) {
-    if (e?.parent_tool_use_id) continue;
+    // Sub-agent turns, and text Claude Code adds as if the user wrote it (skill bodies, reminders).
+    if (e?.parent_tool_use_id || e?.isSynthetic || e?.isMeta) continue;
     if (e?.type !== 'user' && e?.type !== 'assistant') continue;
     const content = e.message?.content;
     const parts = [];
@@ -299,7 +301,8 @@ async function backupCowork(request, ses, options) {
     const stateFile = nodePath.join(dir, 'state.json');
     const eventsFile = nodePath.join(dir, 'events.jsonl.gz');
     const state = readJson(stateFile, {});
-    const stamp = `${s.last_event_at || ''}|${s.updated_at || ''}|${s.title || ''}`;
+    // RENDER_VERSION: change it when session.md's layout changes, so every session is written again.
+    const stamp = `${RENDER_VERSION}|${s.last_event_at || ''}|${s.updated_at || ''}|${s.title || ''}`;
     result.saved++;
     if (state.stamp === stamp && fs.existsSync(eventsFile)) continue;
     try {
