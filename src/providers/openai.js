@@ -22,7 +22,7 @@ const provider = {
   cookieName: '__Secure-next-auth.session-token',
   cookiePrefix: true,
   meEndpoint: null, // We use cookies + /api/auth/session instead
-  parserVersion: 6,
+  parserVersion: 7,
 
   getId(conversation) {
     return conversation?.conversation_id || conversation?.id || '';

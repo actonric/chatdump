@@ -56,7 +56,7 @@ test('convertToMarkdown and makeFilename keep the Claude archive format', () => 
       'model: claude-opus-4',
       'source: claude',
       'id: "11112222-3333-4444-5555-666677778888"',
-      'parser_version: 4',
+      'parser_version: 5',
       '---',
       '',
       '## Human',
@@ -75,7 +75,7 @@ test('convertToMarkdown and makeFilename keep the Claude archive format', () => 
 test('a bare Claude conversation still writes created, updated and no model', () => {
   assert.equal(
     claude.convertToMarkdown({ chat_messages: [] }),
-    '---\ntitle: "Untitled"\ncreated: \nupdated: \nsource: claude\nid: ""\nparser_version: 4\n---\n\n\n',
+    '---\ntitle: "Untitled"\ncreated: \nupdated: \nsource: claude\nid: ""\nparser_version: 5\n---\n\n\n',
   );
   assert.equal(claude.makeFilename({}).slice(10), '_untitled_.md');
 });
@@ -297,4 +297,29 @@ test('Claude attachments and presented files are downloaded and linked', () => {
   assert.match(md, /\[File: b\.xlsx\]\n/);
   assert.match(md, /\[File: r\.docx\]\(assets\/c1\/out1-r\.docx\)\n\nDone\./);
   assert.doesNotMatch(md, /Tool: present_files|evil/);
+});
+
+test('Claude pasted text is saved as a text file and linked', async () => {
+  const msg = {
+    uuid: 'm1',
+    sender: 'human',
+    content: [{ type: 'text', text: 'Summarise this' }],
+    attachments: [
+      { file_name: '', file_type: 'txt', extracted_content: 'long pasted text' },
+      { file_name: 'notes.md', file_type: 'md', extracted_content: '# Notes' },
+    ],
+  };
+  const conv = { uuid: 'c1', chat_messages: [msg] };
+  const assets = claude.extractDocument(conv).assets;
+  assert.deepEqual(
+    assets.map((a) => a.name),
+    ['Pasted text.txt', 'notes.md'],
+  );
+  const download = await claude.downloadAsset(null, assets[0]);
+  assert.equal(download.data.toString('utf8'), 'long pasted text');
+  const md = claude.convertToMarkdown(conv, {
+    assetPaths: { [assets[1].id]: 'assets/c1/x-notes.md' },
+  });
+  assert.match(md, /\[File: Pasted text\.txt\]/);
+  assert.match(md, /\[File: notes\.md\]\(assets\/c1\/x-notes\.md\)/);
 });
