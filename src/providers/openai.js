@@ -8,6 +8,7 @@ const {
 const { withRetry } = require('./retry');
 const { conversationFilename, conversationMarkdown } = require('./markdown');
 const { sleep } = require('../sleep');
+const { backupChatgptMemory } = require('./openai-extras');
 const crypto = require('node:crypto');
 
 const BASE = 'https://chatgpt.com';
@@ -209,54 +210,63 @@ const provider = {
     // Note: ChatGPT's /backend-api/conversations `total` is not the real total —
     // it returns offset+items.length+1 while more pages exist, only becoming the real
     // count on the final page. Don't display it as a denominator.
-    while (true) {
-      if (options.signal?.aborted) return { failed: [] };
-      await sleep(1000, options.signal);
-      const page = await withRetry(
-        () =>
-          makeRequest(
-            `${BASE}/backend-api/conversations?offset=${offset}&limit=${limit}`,
-            ses,
-            {
-              Authorization: `Bearer ${token}`,
+    // ChatGPT leaves archived chats out of the listing unless asked, so list them in a second pass.
+    for (const archived of ['', '&is_archived=true']) {
+      offset = 0;
+      while (true) {
+        if (options.signal?.aborted) return { failed: [] };
+        await sleep(1000, options.signal);
+        const page = await withRetry(
+          () =>
+            makeRequest(
+              `${BASE}/backend-api/conversations?offset=${offset}&limit=${limit}${archived}`,
+              ses,
+              {
+                Authorization: `Bearer ${token}`,
+              },
+              {
+                signal: options.signal,
+              },
+            ),
+          {
+            maxAttempts: 5,
+            signal: options.signal,
+            getDelayMs: (attempt) => Math.min(120000, 5000 * 2 ** (attempt - 1)),
+            onRetry: (e, attempt, maxAttempts, backoff) => {
+              console.log(
+                `[openai] HTTP ${e.statusCode} listing offset=${offset}, backoff ${backoff / 1000}s (attempt ${attempt}/${maxAttempts})`,
+              );
             },
-            {
-              signal: options.signal,
-            },
-          ),
-        {
-          maxAttempts: 5,
-          signal: options.signal,
-          getDelayMs: (attempt) => Math.min(120000, 5000 * 2 ** (attempt - 1)),
-          onRetry: (e, attempt, maxAttempts, backoff) => {
-            console.log(
-              `[openai] HTTP ${e.statusCode} listing offset=${offset}, backoff ${backoff / 1000}s (attempt ${attempt}/${maxAttempts})`,
-            );
           },
-        },
-      );
-      const items = page?.items || [];
-      listedPages++;
-      allConvs = allConvs.concat(items);
-      onProgress?.(-1, null, `Listing ${allConvs.length}…`);
-      console.log(`[openai] Listed ${allConvs.length} conversations`);
-
-      if (
-        listingCutoffMs &&
-        items.length > 0 &&
-        items.every((item) => {
-          const updateMs = timestampToEpochMs(item.update_time);
-          return typeof updateMs === 'number' && updateMs < listingCutoffMs;
-        })
-      ) {
-        console.log(
-          `[openai] sync listing stopped early after ${listedPages} pages (${allConvs.length} conversations); all page update_time values are older than ${listingCutoffIso}, skipping remaining pages from offset ${offset + limit}`,
         );
-        break;
-      }
+        const items = page?.items || [];
+        listedPages++;
+        allConvs = allConvs.concat(items);
+        onProgress?.(-1, null, `Listing ${allConvs.length}…`);
+        console.log(`[openai] Listed ${allConvs.length} conversations`);
 
-      if (items.length < limit) break;
-      offset += limit;
+        if (
+          listingCutoffMs &&
+          items.length > 0 &&
+          items.every((item) => {
+            const updateMs = timestampToEpochMs(item.update_time);
+            return typeof updateMs === 'number' && updateMs < listingCutoffMs;
+          })
+        ) {
+          console.log(
+            `[openai] sync listing stopped early after ${listedPages} pages (${allConvs.length} conversations); all page update_time values are older than ${listingCutoffIso}, skipping remaining pages from offset ${offset + limit}`,
+          );
+          break;
+        }
+
+        if (items.length < limit) break;
+        offset += limit;
+      }
+    }
+
+    {
+      const seen = new Set();
+      allConvs = allConvs.filter((c) => !c?.id || (!seen.has(c.id) && seen.add(c.id)));
     }
 
     let toFetch;
@@ -397,6 +407,16 @@ const provider = {
       }
     }
     return { failed }; // Conversations already written via onConversation callback
+  },
+
+  // Memory and custom instructions, saved under <account>/memory/. Returns one result per kind.
+  async backupExtras(ses, options = {}) {
+    return {
+      Memory: await backupChatgptMemory(makeRequest, ses, {
+        ...options,
+        getToken: provider.getAccessToken,
+      }),
+    };
   },
 
   async askWithBrowser(ses, options = {}) {

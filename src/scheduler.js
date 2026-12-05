@@ -284,6 +284,30 @@ async function syncAccount(accountId, onStatus, options = {}) {
         }
       }
 
+      // Memory, meeting notes, Cowork sessions: one log line per kind; a failure in one does not stop the rest.
+      if (typeof provider.backupExtras === 'function' && !abortController.signal.aborted) {
+        try {
+          const extras = await withVaultAccessAsync(accountId, () =>
+            provider.backupExtras(ses, {
+              vaultPath,
+              accountKey,
+              signal: abortController.signal,
+            }),
+          );
+          for (const [kind, r] of Object.entries(extras || {})) {
+            appendLog(accountId, {
+              level: r.skipped.length ? 'error' : 'info',
+              message: `${kind}: ${r.saved} saved, ${r.written} file(s) changed${
+                r.skipped.length ? `; not saved: ${r.skipped.join('; ')}` : ''
+              }`,
+            });
+          }
+        } catch (e) {
+          if (abortController.signal.aborted) throw e;
+          appendLog(accountId, { level: 'error', message: `Extra backup failed: ${e.message}` });
+        }
+      }
+
       const now = new Date().toISOString();
       const msg = syncSummaryMessage({
         stopped: abortController.signal.aborted,
