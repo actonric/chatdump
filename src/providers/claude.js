@@ -12,6 +12,7 @@ const fs = require('node:fs');
 const nodePath = require('node:path');
 const { atomicWriteFileSync } = require('../atomic-write');
 const { sanitizeAccountKey } = require('../path-utils');
+const { backupCowork, backupMeetings, backupMemory, chatOrgs } = require('./claude-extras');
 
 const BASE = 'https://claude.ai';
 
@@ -77,24 +78,30 @@ const provider = {
   },
 
   async fetchConversations(ses, timestamps, onProgress, onConversation, options = {}) {
-    const orgs = await makeRequest(`${BASE}/api/organizations`, ses, undefined, {
-      signal: options.signal,
-    });
-    if (!orgs || orgs.length === 0) return { failed: [] };
-    const orgId = orgs[0].uuid;
+    // Every organization the login belongs to: a work login can also hold a personal one with its own chats.
+    const orgs = await chatOrgs(makeRequest, ses, options.signal);
+    if (orgs.length === 0) return { failed: [] };
 
-    const conversations = await makeRequest(
-      `${BASE}/api/organizations/${orgId}/chat_conversations`,
-      ses,
-      undefined,
-      { signal: options.signal },
+    const listed = [];
+    for (const org of orgs) {
+      const conversations = await makeRequest(
+        `${BASE}/api/organizations/${org.uuid}/chat_conversations`,
+        ses,
+        undefined,
+        { signal: options.signal },
+      );
+      for (const c of Array.isArray(conversations) ? conversations : []) {
+        listed.push({ conv: c, orgId: org.uuid });
+      }
+    }
+    const toFetch = listed.filter(({ conv }) => {
+      const last = timestamps[conv.uuid];
+      return !last || last !== fetchStamp(conv);
+    });
+
+    console.log(
+      `[claude] ${toFetch.length}/${listed.length} to fetch from ${orgs.length} organization(s)`,
     );
-    const toFetch = conversations.filter((c) => {
-      const last = timestamps[c.uuid];
-      return !last || last !== fetchStamp(c);
-    });
-
-    console.log(`[claude] ${toFetch.length}/${conversations.length} to fetch`);
     const failed = [];
 
     for (let i = 0; i < toFetch.length; i++) {
@@ -102,7 +109,7 @@ const provider = {
         console.log(`[claude] sync aborted at ${i}/${toFetch.length}`);
         break;
       }
-      const conv = toFetch[i];
+      const { conv, orgId } = toFetch[i];
       onProgress?.(i + 1, toFetch.length);
       await sleep(500, options.signal);
       try {
@@ -112,6 +119,8 @@ const provider = {
           undefined,
           { signal: options.signal },
         );
+        // Kept with the chat so its files are downloaded from the organization it belongs to.
+        if (full && typeof full === 'object') full._orgId = orgId;
         await onConversation?.(full);
         timestamps[conv.uuid] = fetchStamp(conv);
       } catch (e) {
@@ -135,7 +144,9 @@ const provider = {
         if (!assets.has(asset.id)) assets.set(asset.id, asset);
       }
     }
-    return { assets: [...assets.values()] };
+    const orgId = conversation._orgId;
+    const list = [...assets.values()].map((a) => (orgId && a.path ? { ...a, orgId } : a));
+    return { assets: list };
   },
 
   async downloadAsset(ses, asset, options = {}) {
@@ -144,7 +155,7 @@ const provider = {
     }
     const url = asset.url
       ? `${BASE}${asset.url}`
-      : `${BASE}/api/organizations/${await orgIdFor(ses, options)}/conversations/${encodeURIComponent(asset.conversationId)}/wiggle/download-file?path=${encodeURIComponent(asset.path)}`;
+      : `${BASE}/api/organizations/${asset.orgId || (await orgIdFor(ses, options))}/conversations/${encodeURIComponent(asset.conversationId)}/wiggle/download-file?path=${encodeURIComponent(asset.path)}`;
     try {
       return await makeBinaryRequest(
         url,
@@ -172,6 +183,25 @@ const provider = {
   // text documents and uploaded files, under <account>/projects/<name>-<id>/. Returns counts.
   backupProjects(ses, options = {}) {
     return backupProjectsWith(makeRequest, ses, options);
+  },
+
+  // Memory, meeting notes and Cowork sessions. Returns one result per kind.
+  async backupExtras(ses, options = {}) {
+    const pause = () => sleep(300, options.signal);
+    // One kind failing (say, Cowork's API changing) leaves the others to run.
+    const settle = async (fn) => {
+      try {
+        return await fn();
+      } catch (e) {
+        if (shouldRethrowProviderError(e, options.signal)) throw e;
+        return { saved: 0, written: 0, skipped: [e.message] };
+      }
+    };
+    return {
+      Memory: await settle(() => backupMemory(makeRequest, ses, options)),
+      Meetings: await settle(() => backupMeetings(makeRequest, ses, options)),
+      'Cowork sessions': await settle(() => backupCowork(makeRequest, ses, { ...options, pause })),
+    };
   },
 
   convertToMarkdown(conversation, options = {}) {
@@ -515,22 +545,26 @@ function writeIfChanged(dir, name, data) {
 // Kept apart from the provider so a test can stand in for claude.ai.
 async function backupProjectsWith(request, ses, options = {}) {
   const { vaultPath, accountKey, signal } = options;
-  const orgId = await orgIdFor(ses, { signal }, request);
   const bootstrap = await request(`${BASE}/api/bootstrap`, ses, undefined, { signal });
   const me = bootstrap?.account?.uuid;
   if (!me) throw new Error('could not tell which account this is');
-  const projects = await request(
-    `${BASE}/api/organizations/${orgId}/projects?limit=1000`,
-    ses,
-    undefined,
-    { signal },
-  );
+  const orgs = await chatOrgs(request, ses, signal);
+  const projects = [];
+  for (const org of orgs) {
+    const list = await request(
+      `${BASE}/api/organizations/${org.uuid}/projects?limit=1000`,
+      ses,
+      undefined,
+      { signal },
+    );
+    for (const p of Array.isArray(list) ? list : []) projects.push({ ...p, _orgId: org.uuid });
+  }
   const result = { projects: 0, written: 0, skipped: [] };
-  for (const p of Array.isArray(projects) ? projects : []) {
+  for (const p of projects) {
     if (p?.creator?.uuid !== me || !p.uuid) continue;
     if (signal?.aborted) break;
     result.projects++;
-    const base = `${BASE}/api/organizations/${orgId}/projects/${encodeURIComponent(p.uuid)}`;
+    const base = `${BASE}/api/organizations/${p._orgId}/projects/${encodeURIComponent(p.uuid)}`;
     const [full, docs, files] = await Promise.all([
       request(base, ses, undefined, { signal }),
       request(`${base}/docs`, ses, undefined, { signal }),
