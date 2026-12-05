@@ -386,7 +386,7 @@ test('convertToMarkdown and makeFilename keep the ChatGPT archive format', () =>
       'model: gpt-5',
       'source: chatgpt',
       'id: "aaaabbbb-cccc-dddd-eeee-ffff00001111"',
-      'parser_version: 6',
+      'parser_version: 7',
       '---',
       '',
       '## User',
@@ -405,7 +405,7 @@ test('convertToMarkdown and makeFilename keep the ChatGPT archive format', () =>
 test('a bare ChatGPT conversation still writes created and updated', () => {
   assert.equal(
     openai.convertToMarkdown({ mapping: {} }),
-    '---\ntitle: "Untitled"\ncreated: \nupdated: \nsource: chatgpt\nid: ""\nparser_version: 6\n---\n\n\n',
+    '---\ntitle: "Untitled"\ncreated: \nupdated: \nsource: chatgpt\nid: ""\nparser_version: 7\n---\n\n\n',
   );
   assert.equal(openai.makeFilename({}).slice(10), '_untitled_.md');
 });

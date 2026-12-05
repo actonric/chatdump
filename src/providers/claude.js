@@ -29,7 +29,7 @@ const provider = {
   subdir: 'claude',
   cookieName: 'sessionKey',
   meEndpoint: `${BASE}/api/bootstrap`,
-  parserVersion: 4,
+  parserVersion: 5,
 
   getId(conversation) {
     return conversation?.uuid || '';
@@ -130,6 +130,9 @@ const provider = {
   },
 
   async downloadAsset(ses, asset, options = {}) {
+    if (typeof asset.inlineText === 'string') {
+      return { data: Buffer.from(asset.inlineText, 'utf8'), contentType: 'text/plain' };
+    }
     const url = asset.url
       ? `${BASE}${asset.url}`
       : `${BASE}/api/organizations/${await orgIdFor(ses, options)}/conversations/${encodeURIComponent(asset.conversationId)}/wiggle/download-file?path=${encodeURIComponent(asset.path)}`;
@@ -351,6 +354,24 @@ function attachedFiles(msg, conversationId) {
       });
     }
   }
+  // Pasted text and text files: claude.ai keeps only their text (extracted_content), saved as a .txt file.
+  (msg.attachments || []).forEach((a, i) => {
+    if (typeof a?.extracted_content !== 'string' || !a.extracted_content) return;
+    let name = String(a.file_name || '').trim() || 'Pasted text';
+    if (!/\.[A-Za-z0-9]{1,8}$/.test(name)) name += `.${a.file_type || 'txt'}`;
+    const id =
+      a.id ||
+      `text_${crypto.createHash('sha1').update(`${msg.uuid}|${i}|${name}`).digest('hex').slice(0, 16)}`;
+    if (out.has(id)) return;
+    out.set(id, {
+      id,
+      kind: 'file',
+      name,
+      mimeType: 'text/plain',
+      sizeBytes: 0,
+      inlineText: a.extracted_content,
+    });
+  });
   return [...out.values()].filter((a) => !a.url || a.url.startsWith('/api/'));
 }
 
