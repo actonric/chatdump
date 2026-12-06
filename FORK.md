@@ -1,0 +1,122 @@
+# Richard's chatdump fork
+
+This is actonric/chatdump, a fork of combinatrix-ai/chatdump. It saves far more than the official app: every
+file and artifact in a chat, Cowork sessions, meetings and memory. It also runs on a Windows PC as a
+standby for the Mac. Its saved chats (`~/chatdump`) feed Richard's Drive backup. The backup code is in the
+dotfiles repo under `backup/`; its `README.md` describes the whole system.
+
+Read this before changing the fork, building it or installing it on a machine.
+
+## Branches
+
+| Branch | What it holds |
+|---|---|
+| `main` | Upstream's `main`, unchanged. Remote `upstream` is combinatrix-ai/chatdump. |
+| `claude-artifacts` | Upstream-ready: claude.ai artifacts, file edits and widgets saved instead of a "not supported" placeholder. |
+| `chatgpt-artifacts` | Upstream-ready: every ChatGPT image (including untyped and older file-service ones) and canvas documents rebuilt in the Markdown. |
+| `chat-files` | Builds on both. All other features (list below). **New work goes here.** |
+| `actonric-build` | `chat-files` merged in, plus one commit that turns auto-update off (`src/updater.js`, `UPDATES_ENABLED = false`) and points `package.json` publishing at actonric. **Build from here.** |
+
+Workflow: commit on `chat-files`, run the tests, then `git checkout actonric-build && git merge chat-files`,
+build, install, and push both branches. No upstream pull request has been opened yet.
+
+Turn auto-update back on only once upstream ships the artifact export. Otherwise the official release would
+replace this build, save Claude chats text-only again, and those copies would overwrite the Drive backup.
+For the same reason, never open the official app on a machine that runs this fork.
+
+## What the fork adds
+
+All per account, in the vault under `<provider>/<account>/`:
+
+- **Chat files** (`assets/<chat id>/`): uploads, pasted text, images in any format, documents, files the chat
+  made (Claude `present_files` and outputs named but never presented; ChatGPT attachments, code-interpreter
+  files, canvases with their live text, voice recordings).
+- **claude.ai Projects** the account created (`projects/`). Colleagues' shared Projects are left out on purpose.
+- **Every claude.ai organization** the login belongs to (any org whose `capabilities` include `chat`), not
+  only the active one.
+- **Cowork sessions** (`cowork/<session id>/`), which include Claude Code cloud sessions from any repo:
+  `events.jsonl.gz` holds every event (one gzip part appended per sync), `session.md` is a readable copy, and
+  `state.json` records where the last sync stopped. `src/providers/claude-extras.js`.
+- **claude.ai meetings** (`meetings/<date> <title>-<id>.md`): summary, attendees and the full transcript.
+- **Memory** (`memory/`): Claude memory per organization; ChatGPT memories and custom instructions
+  (`src/providers/openai-extras.js`).
+- **ChatGPT archived chats of any age.** Regular ChatGPT chats are still fetched only inside the sync window
+  (set to 90 days).
+- **File names** drop characters macOS refuses (Unicode noncharacters, lone surrogates) and are cut without
+  splitting a character (`src/path-utils.js`).
+- **Mac/PC standby** (`src/standby.js`, below).
+
+## Service endpoints the fork relies on
+
+None of these are documented; they were found in the web apps' own traffic (December 2026).
+
+claude.ai, with the login's cookies:
+
+- Cowork list: `GET /v1/code/sessions?limit=200&exclude_tags=-` (add `&statuses=archived` for archived ones,
+  which are also in the main list; page with `&cursor=` and `next_cursor`). Needs headers
+  `anthropic-version: 2023-06-01` and `anthropic-beta: ccr-byoc-2025-07-29`.
+- Cowork events: `GET /v1/sessions/<id>/events?limit=1000&after_id=<last id>`, with `has_more` and `last_id`.
+  When rendering, skip events with `parent_tool_use_id` (sub-agents), `isSynthetic` or `isMeta` (skill text
+  Claude Code adds as the user), and strip `<system-reminder>` blocks.
+- Meetings: `/api/organizations/<org>/meetings/history?limit=60&include_archived=true` (`next_cursor`);
+  detail `/meetings/history/<uuid>` (`summary_md`, `attendees`); transcript
+  `/meetings/history/<uuid>/room_transcript?since=N&revision=0` (`lines` of type speech, chat or screen;
+  `next`, `complete`). Skip status `failed` and meetings still running.
+- Memory: `/api/organizations/<org>/memory` (`memory` is the text).
+- Organizations: `/api/organizations`.
+
+ChatGPT, with the bearer token:
+
+- Memory: `/backend-api/memories?include_memory_entries=true`; custom instructions:
+  `/backend-api/user_system_messages`.
+- Archived chats: the normal list with `&is_archived=true`.
+- The list's `update_time` can be up to about 2 seconds earlier than the chat's own. The fork saves the list's
+  value, so an unchanged chat is not fetched again on every sync.
+- Files ChatGPT deleted return 404 "File not found", even through the Project link. Voice audio is kept only
+  about a month.
+
+## Mac primary, PC standby
+
+The Mac syncs every account. The PC syncs an account only when no primary machine has synced it for 24 hours,
+so backups continue if the Mac is off for weeks, and it stops as soon as the Mac syncs again. Each machine
+writes only its own files in the Drive folder `Claude session backups/live/chats/.chatdump/`:
+`machines/<machine>.json` (role, and when it last synced each account) and `logs/<machine>.jsonl`. Machine
+names are `Mac-<host>` and `PC-<host>`. The dotfiles backup copies an account to Drive only from the machine
+that synced it last.
+
+The role is `CHATDUMP_ROLE`, else the `machineRole` setting in `config.json`, else `standby` on Windows and
+`primary` elsewhere. A standby that cannot find the Drive folder does not sync. The folder is found from
+`CHATDUMP_SHARED_DIR`, `THREADS_BACKUP_DIR`, Google Drive drive letters on Windows, or
+`~/Library/CloudStorage/GoogleDrive-*` on the Mac.
+
+## Build and install
+
+Tests: `npm test` (Node's test runner).
+
+Mac (Apple silicon, unsigned):
+
+```bash
+CSC_IDENTITY_AUTO_DISCOVERY=false SKIP_NOTARIZE=1 npx electron-builder --mac dir --arm64 --publish never
+```
+
+Install: quit chatdump, `rm -rf /Applications/chatdump.app`, then
+`ditto dist-electron/mac-arm64/chatdump.app /Applications/chatdump.app` and
+`xattr -dr com.apple.quarantine /Applications/chatdump.app`. To watch a sync, start it with
+`DEBUG=1 /Applications/chatdump.app/Contents/MacOS/chatdump`; `grep skipped` in that output says why a file
+was not saved.
+
+Windows: `npx electron-builder --win zip --x64 --publish never` gives
+`dist-electron/chatdump-<version>-win.zip`. Copy it to the Drive folder `Claude session backups/installers/`.
+Install steps for the PC are in dotfiles at `backup/windows-standby.md` (set each ChatGPT account's sync
+window to 90 days there too).
+
+Local data on the Mac: vault `~/chatdump`; settings `~/Library/Application Support/chatdump/config.json`
+(`syncIntervalMinutes` is 180); per-account logs in `~/Library/Application Support/chatdump/logs/`.
+Files that failed are retried only when a provider's `parserVersion` goes up.
+
+## Known gaps
+
+Not saved, because the services do not offer them: original claude.ai images (only previews) and documents
+(only PDF copies), Cowork output files, Claude computer-use screenshots (only a sandbox path is recorded),
+files ChatGPT has deleted, expired code-interpreter files, and voice recordings older than about a month.
+Not checked yet: custom GPTs.
