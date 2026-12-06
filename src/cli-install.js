@@ -14,7 +14,8 @@ const ESCALATION_DIR = CANDIDATE_DIRS[0];
 
 function isCliInstallAvailable() {
   const { app } = require('electron');
-  return Boolean(app.isPackaged) && !process.mas;
+  // The installer uses osascript to ask for an administrator password: macOS only.
+  return process.platform === 'darwin' && Boolean(app.isPackaged) && !process.mas;
 }
 
 function getWrapperPath(resourcesPath = process.resourcesPath) {

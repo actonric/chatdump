@@ -633,6 +633,11 @@ let syncingIcon = null;
 let attentionIcon = null;
 
 function loadIcon(name) {
+  // Windows has no template images: the black menu-bar glyphs would vanish on a dark taskbar, so it shows
+  // the app icon in every state and the menu carries the status.
+  if (process.platform !== 'darwin') {
+    return nativeImage.createFromPath(path.join(__dirname, '..', 'assets', 'tray-windows.png'));
+  }
   const img = nativeImage.createFromPath(path.join(__dirname, '..', 'assets', name));
   img.setTemplateImage(true);
   return img;
