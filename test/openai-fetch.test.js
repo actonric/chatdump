@@ -22,11 +22,23 @@ require.cache[requestPath] = {
           return {
             items: [
               { id: 'archived', create_time: created, update_time: '2026-12-01T00:00:05.000000Z' },
+              {
+                id: 'old-archived',
+                create_time: '2024-01-01T00:00:00Z',
+                update_time: '2024-01-02T00:00:00Z',
+              },
             ],
           };
         }
         return {
-          items: [{ id: 'live', create_time: created, update_time: '2026-12-01T00:00:00.850867Z' }],
+          items: [
+            { id: 'live', create_time: created, update_time: '2026-12-01T00:00:00.850867Z' },
+            {
+              id: 'old-live',
+              create_time: '2024-01-01T00:00:00Z',
+              update_time: '2024-01-02T00:00:00Z',
+            },
+          ],
         };
       }
       const id = url.split('/').pop();
@@ -49,10 +61,11 @@ require.cache[sleepPath] = {
 };
 const openai = require('../src/providers/openai');
 
-test('archived chats are listed, and a fetched chat is not fetched again next sync', async () => {
+test('archived chats of any age are fetched, and a fetched chat is not fetched again next sync', async () => {
   const timestamps = {};
   await openai.fetchConversations({}, timestamps, null, async () => {}, { sinceDays: 90 });
-  assert.deepEqual(fetched.sort(), ['archived', 'live']);
+  // Archived chats are fetched whatever their age; other chats only within the window.
+  assert.deepEqual(fetched.sort(), ['archived', 'live', 'old-archived']);
   assert.ok(listed.some((u) => u.includes('is_archived=true')));
 
   fetched.length = 0;
