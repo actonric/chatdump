@@ -11,7 +11,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const nodePath = require('node:path');
 const { atomicWriteFileSync } = require('../atomic-write');
-const { sanitizeAccountKey } = require('../path-utils');
+const { UNWRITABLE, cutAt, sanitizeAccountKey } = require('../path-utils');
 const { backupCowork, backupMeetings, backupMemory, chatOrgs } = require('./claude-extras');
 
 const BASE = 'https://claude.ai';
@@ -513,17 +513,19 @@ function attachedFilesMarkdown(msg, assetPaths, conversationId) {
 }
 
 function safeName(value) {
-  const name = String(value || 'file')
-    .replace(/[\\/:*?"<>|]/g, '_')
-    .replace(/\p{Cc}/gu, '_')
-    .replace(/^\.+/, '')
-    .trim()
-    .slice(0, 150);
+  const name = cutAt(
+    String(value || 'file')
+      .replace(/[\\/:*?"<>|]/g, '_')
+      .replace(UNWRITABLE, '')
+      .replace(/^\.+/, '')
+      .trim(),
+    150,
+  );
   return name || 'file';
 }
 
 function projectDir(vaultPath, accountKey, project) {
-  const folder = `${safeName(project.name || 'project').slice(0, 80)}-${String(project.uuid).slice(0, 8)}`;
+  const folder = `${cutAt(safeName(project.name || 'project'), 80)}-${String(project.uuid).slice(0, 8)}`;
   return nodePath.join(
     vaultPath,
     provider.subdir,

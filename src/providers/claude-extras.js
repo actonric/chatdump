@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const nodePath = require('node:path');
 const zlib = require('node:zlib');
 const { atomicWriteFileSync } = require('../atomic-write');
-const { sanitizeAccountKey } = require('../path-utils');
+const { UNWRITABLE, cutAt, sanitizeAccountKey } = require('../path-utils');
 const { shouldRethrowProviderError } = require('./request');
 
 const BASE = 'https://claude.ai';
@@ -20,12 +20,14 @@ function accountDir(vaultPath, accountKey, ...parts) {
 }
 
 function safeName(value, max = 80) {
-  const name = String(value || '')
-    .replace(/[\\/:*?"<>|]/g, '_')
-    .replace(/\p{Cc}/gu, '_')
-    .replace(/^\.+/, '')
-    .trim()
-    .slice(0, max);
+  const name = cutAt(
+    String(value || '')
+      .replace(/[\\/:*?"<>|]/g, '_')
+      .replace(UNWRITABLE, '')
+      .replace(/^\.+/, '')
+      .trim(),
+    max,
+  );
   return name || 'untitled';
 }
 

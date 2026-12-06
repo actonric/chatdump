@@ -295,6 +295,13 @@ const provider = {
         const current = normalizeTimestamp(c.update_time);
         return !last || last !== current;
       });
+      // A few examples of why chats are fetched again, so a run that refetches everything can be explained.
+      for (const c of filtered.slice(0, 3)) {
+        const keys = Object.keys(c).filter((k) => /time|_at$/.test(k));
+        console.log(
+          `[openai] refetch ${c.id}: saved ${JSON.stringify(timestamps[c.id] || null)} listed ${JSON.stringify(Object.fromEntries(keys.map((k) => [k, c[k]])))}`,
+        );
+      }
       toFetch = filtered.reverse();
       const windowLabel = `last ${sinceDays}d`;
       console.log(
