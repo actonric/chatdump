@@ -373,7 +373,9 @@ const provider = {
         await onConversation?.(full);
         const pathMessages = getCurrentPathMessages(full.mapping || {}, full.current_node);
         timestamps[conv.id] = {
-          update_time: normalizeTimestamp(full.update_time) || normalizeTimestamp(conv.update_time),
+          // The listing's time, not the chat's own: the two differ by up to seconds, and the next sync
+          // compares against the listing.
+          update_time: normalizeTimestamp(conv.update_time) || normalizeTimestamp(full.update_time),
           create_time: normalizeTimestamp(full.create_time) || normalizeTimestamp(conv.create_time),
           last_message_at: getLatestMessageCreateTime(pathMessages) || null,
         };
