@@ -239,13 +239,17 @@ const provider = {
             },
           },
         );
-        const items = page?.items || [];
+        // Archived chats are marked so the sync window below does not leave old ones out.
+        const items = (page?.items || []).map((item) =>
+          archived ? { ...item, _archived: true } : item,
+        );
         listedPages++;
         allConvs = allConvs.concat(items);
         onProgress?.(-1, null, `Listing ${allConvs.length}…`);
         console.log(`[openai] Listed ${allConvs.length} conversations`);
 
         if (
+          !archived &&
           listingCutoffMs &&
           items.length > 0 &&
           items.every((item) => {
@@ -290,7 +294,11 @@ const provider = {
       // means the final touched conversation ends up topmost — chatgpt.com sidebar
       // settles back to update_time DESC after sync finishes.
       const filtered = allConvs.filter((c) => {
-        if (cutoffMs && (timestampToEpochMs(c.create_time) || 0) < cutoffMs) return false;
+        // The window keeps regular syncs short. Archived chats are exempt: they never reach the top of
+        // the list, so an old one would otherwise never be saved.
+        if (!c._archived && cutoffMs && (timestampToEpochMs(c.create_time) || 0) < cutoffMs) {
+          return false;
+        }
         const last = timestamps[c.id]?.update_time;
         const current = normalizeTimestamp(c.update_time);
         return !last || last !== current;
