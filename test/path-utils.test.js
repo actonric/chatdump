@@ -22,3 +22,14 @@ test('sanitizeFilenameTitle replaces unsafe characters and whitespace, then trun
   );
   assert.equal(sanitizeFilenameTitle('x'.repeat(100)), 'x'.repeat(80));
 });
+
+test('file names drop characters macOS refuses and never split a character', () => {
+  const { sanitizeFilenameTitle } = require('../src/path-utils');
+  assert.equal(
+    sanitizeFilenameTitle('Cheapest Mandarin School Path \u{5FFFF}'),
+    'Cheapest_Mandarin_School_Path_',
+  );
+  assert.equal(sanitizeFilenameTitle('a\uD800b\u0007c'), 'abc');
+  const cut = sanitizeFilenameTitle(`${'x'.repeat(79)}😀😀`);
+  assert.equal(cut, `${'x'.repeat(79)}😀`);
+});
