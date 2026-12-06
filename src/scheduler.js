@@ -14,6 +14,24 @@ const { writeConversation } = require('./writer');
 const { writeRawCache } = require('./cache');
 const { reparseOutdated } = require('./reparse');
 const { appendLog } = require('./synclog');
+const { accountKey, createStandby } = require('./standby');
+
+// Which machine syncs which account when both the Mac and the PC run chatdump (see standby.js).
+let standbyState = null;
+function standby() {
+  if (!standbyState) standbyState = createStandby({ store });
+  return standbyState;
+}
+function standbyKey(account, provider) {
+  return accountKey(provider.subdir, account);
+}
+function recordStandby(account, provider, result) {
+  try {
+    standby().recordSync(standbyKey(account, provider), result);
+  } catch (e) {
+    console.error(`[standby] ${e.message}`);
+  }
+}
 const {
   addProviderFailures,
   partialFailureMessage,
@@ -331,6 +349,7 @@ async function syncAccount(accountId, onStatus, options = {}) {
         status: failedConversations ? 'partial' : 'ok',
         lastError: partialFailureMessage(failedConversations),
       });
+      recordStandby(account, provider, { ok: true, message: msg });
 
       onStatus?.(
         failedConversations ? 'error' : 'idle',
@@ -358,11 +377,13 @@ async function syncAccount(accountId, onStatus, options = {}) {
       } else if (e.message === 'AUTH_EXPIRED') {
         msg = 'Session expired — re-login needed';
         updateAccount(accountId, { timestamps, status: 'expired', lastError: msg });
+        recordStandby(account, provider, { ok: false, message: msg });
         appendLog(accountId, { level: 'error', message: msg, detail: e.stack || e.message });
         onStatus?.('error', `${provider.displayName}: ${msg}`, accountId);
       } else {
         msg = `Sync failed: ${e.message}`;
         updateAccount(accountId, { timestamps, lastError: msg });
+        recordStandby(account, provider, { ok: false, message: msg });
         console.error(`[${account.provider}] Sync error:`, e);
         appendLog(accountId, { level: 'error', message: msg, detail: e.stack || e.message });
         onStatus?.('error', `${provider.displayName}: ${msg}`, accountId);
@@ -379,6 +400,29 @@ async function syncAll(onStatus, options = {}) {
   const { scheduled = false, ...syncOptions } = options;
   const accounts = scheduled ? getAccounts().filter((a) => a.autoSync) : getAccounts();
   for (const account of accounts) {
+    // Scheduled runs on a standby machine skip accounts the primary is keeping up; a manual sync always runs.
+    if (scheduled) {
+      const provider = getProvider(account.provider);
+      if (provider) {
+        let decision = { sync: true, reason: '' };
+        try {
+          decision = standby().shouldSync(standbyKey(account, provider));
+        } catch (e) {
+          console.error(`[standby] ${e.message}`);
+        }
+        if (!decision.sync) {
+          console.log(
+            `[standby] skipping ${account.provider} ${account.email}: ${decision.reason}`,
+          );
+          standby().log({
+            account: standbyKey(account, provider),
+            event: 'skipped',
+            message: decision.reason,
+          });
+          continue;
+        }
+      }
+    }
     await syncAccount(account.id, onStatus, syncOptions);
   }
 }
