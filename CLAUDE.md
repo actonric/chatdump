@@ -6,3 +6,4 @@ and install on each machine.
 
 - Never open or install the official chatdump release on a machine that runs this fork.
 - Run `npm test` before merging `chat-files` into `actonric-build`.
+- Format with Biome (`npx biome format --write <files>`), never Prettier: Prettier rewrites whole files.

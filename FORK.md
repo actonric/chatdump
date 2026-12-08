@@ -118,7 +118,9 @@ Install: quit chatdump, `rm -rf /Applications/chatdump.app`, then
 was not saved.
 
 Windows: `npx electron-builder --win zip --x64 --publish never` gives
-`dist-electron/chatdump-<version>-win.zip`. Copy it to the Drive folder `Claude session backups/installers/`.
+`dist-electron/chatdump-<version>-win.zip`. Copy it to the Drive folder `Claude session backups/installers/`
+as `chatdump-windows-<commit>.zip` (the version number does not change between fork builds), update the
+commit and any new behaviour in `chatdump-windows-README.txt` there, and delete the older zip.
 Install steps for the PC are in dotfiles at `backup/windows-standby.md` (set each ChatGPT account's sync
 window to 90 days there too).
 
