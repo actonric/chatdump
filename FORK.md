@@ -44,6 +44,18 @@ All per account, in the vault under `<provider>/<account>/`:
   (set to 90 days).
 - **File names** drop characters macOS refuses (Unicode noncharacters, lone surrogates) and are cut without
   splitting a character (`src/path-utils.js`).
+- **Codex threads** (`codex/<machine>/`, `src/providers/codex.js`): the threads the Codex desktop app, its
+  Chrome side panel and the CLI keep on this computer, read from `~/.codex` (or `$CODEX_HOME`) with no login.
+  The account is named after the machine (`Mac-<host>`), because each computer has its own threads, and is
+  added on start whenever `~/.codex/sessions` exists (Add Account… → Codex adds it back after a removal).
+  Live threads are `sessions/**/rollout-*.jsonl`, archived ones `archived_sessions/rollout-*.jsonl[.zst]`;
+  a thread moves between the two when archived or unarchived, so it is known by id. Titles come from
+  `session_index.jsonl` (latest `updated_at` wins). Threads Codex starts on its own (`source.subagent`: the
+  approval reviewer and spawned helpers, about 85% of the files) are skipped. The Markdown keeps what the
+  person and Codex wrote and tool names; Codex-added blocks (environment, browser state, AGENTS.md) are
+  dropped. Pasted files and images go to `assets/<thread id>/`; only files in Codex's own attachments and
+  temporary folders are copied, since reading a file elsewhere (Desktop, iCloud) can hang on a macOS privacy
+  prompt or a download. A thread is read again only when its file size, time or title changes.
 - **Mac/PC standby** (`src/standby.js`, below).
 
 ## Service endpoints the fork relies on
@@ -119,4 +131,6 @@ Files that failed are retried only when a provider's `parserVersion` goes up.
 Not saved, because the services do not offer them: original claude.ai images (only previews) and documents
 (only PDF copies), Cowork output files, Claude computer-use screenshots (only a sandbox path is recorded),
 files ChatGPT has deleted, expired code-interpreter files, and voice recordings older than about a month.
+Codex: tool output, reasoning and the full rollout files are not copied (about 4.5 GB on the Mac in
+December 2026; Codex keeps them in `~/.codex`), nor are files a thread named outside Codex's folders.
 Not checked yet: custom GPTs.
