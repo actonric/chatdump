@@ -15,7 +15,9 @@ const path = require('node:path');
 const { chromeUserAgent } = require('./user-agent');
 const { createTray } = require('./tray');
 const { startScheduler, stopScheduler, stopAllSyncs } = require('./scheduler');
-const { store, getAccounts } = require('./store');
+const { store, getAccounts, upsertAccount } = require('./store');
+const { allProviders } = require('./providers');
+const { ensureLocalAccounts } = require('./local-sources');
 const { isCliInstallAvailable, installCliTool, getCliInstallStatus } = require('./cli-install');
 const { showCliInstallResult } = require('./cli-install-ui');
 const { startIpcServer, stopIpcServer } = require('./ipc-server');
@@ -132,6 +134,12 @@ if (hasSingleInstanceLock) {
     const startAtLogin = applyStartAtLoginDefault(app, store);
     if (!startAtLogin.ok) {
       console.error(`[main] Could not apply Start at Login default: ${startAtLogin.error}`);
+    }
+
+    try {
+      ensureLocalAccounts({ providers: allProviders(), getAccounts, upsertAccount, store });
+    } catch (e) {
+      console.error(`[main] Could not add local sources: ${e.message}`);
     }
 
     const { onStatus, buildMenu } = createTray();

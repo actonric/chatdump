@@ -20,6 +20,7 @@ const {
 } = require('./scheduler');
 const { openLoginWindow, getSession } = require('./auth');
 const { allProviders, getProvider } = require('./providers');
+const { localAccountEntry, setRemoved } = require('./local-sources');
 const { getRecentLogs, openLogFile } = require('./synclog');
 const { isCliInstallAvailable, installCliTool, getCliInstallStatus } = require('./cli-install');
 const { showCliInstallResult } = require('./cli-install-ui');
@@ -271,6 +272,8 @@ function buildMenu() {
     // Account actions
     sub.push({
       label: 'Re-login',
+      // A local source (Codex) has no login.
+      visible: !provider?.local,
       click: async () => {
         await openLoginWindow(account.provider, account.id).catch(() => {});
         const prov = getProvider(account.provider);
@@ -315,6 +318,7 @@ function buildMenu() {
           logger: (message) => console.log(message),
         });
         if (result.ok) {
+          if (provider?.local) setRemoved(store, provider.name, true);
           buildMenu();
           return;
         }
@@ -335,26 +339,47 @@ function buildMenu() {
   });
 
   // --- Add Account submenu ---
-  const addAccountSubmenu = allProviders().map((prov) => ({
-    label: prov.displayName,
-    click: async () => {
-      if (!(await confirmChatGptSideEffect(prov))) return;
-      await addAccount(prov, {
-        openLoginWindow,
-        getSession,
-        upsertAccount,
-        updateAccount,
-        removeAccount,
-        getAccounts,
-        onAccountsChanged: buildMenu,
-        startInitialSync: (id) =>
-          syncAccount(id, onStatus).catch((e) => {
-            console.error(`Initial sync failed for ${id}: ${e.message}`);
-          }),
-        logger: (message) => console.log(message),
-      });
-    },
-  }));
+  const addAccountSubmenu = allProviders().map((prov) => {
+    if (prov.local) return localSourceMenuItem(prov);
+    return {
+      label: prov.displayName,
+      click: async () => {
+        if (!(await confirmChatGptSideEffect(prov))) return;
+        await addAccount(prov, {
+          openLoginWindow,
+          getSession,
+          upsertAccount,
+          updateAccount,
+          removeAccount,
+          getAccounts,
+          onAccountsChanged: buildMenu,
+          startInitialSync: (id) =>
+            syncAccount(id, onStatus).catch((e) => {
+              console.error(`Initial sync failed for ${id}: ${e.message}`);
+            }),
+          logger: (message) => console.log(message),
+        });
+      },
+    };
+  });
+
+  // A local source has nothing to log in to: adding it creates the account and starts the first sync.
+  function localSourceMenuItem(prov) {
+    const entry = localAccountEntry(prov);
+    const added = entry && getAccounts().some((a) => a.id === entry.id);
+    return {
+      label: `${prov.displayName} (this computer)${added ? '  ✓' : entry ? '' : '  — not found'}`,
+      enabled: Boolean(entry) && !added,
+      click: () => {
+        setRemoved(store, prov.name, false);
+        upsertAccount(entry);
+        buildMenu();
+        syncAccount(entry.id, onStatus).catch((e) => {
+          console.error(`Initial sync failed for ${entry.id}: ${e.message}`);
+        });
+      },
+    };
+  }
 
   // --- Build full menu ---
   const header = buildGlobalHeader(accounts);

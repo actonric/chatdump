@@ -162,22 +162,25 @@ async function syncAccount(accountId, onStatus, options = {}) {
 
     appendLog(accountId, { level: 'info', message: syncStartLabel(effectiveOptions) });
     updateAccount(accountId, { lastError: null });
-    setProgress(accountId, 'Authenticating…');
-    onStatus?.('syncing', `${provider.displayName}: Authenticating...`, accountId);
+    // A local source (Codex) reads files on this computer and has no login.
+    if (!provider.local) {
+      setProgress(accountId, 'Authenticating…');
+      onStatus?.('syncing', `${provider.displayName}: Authenticating...`, accountId);
 
-    try {
-      await ensureAuthenticated(account.provider, accountId, {
-        interactive: effectiveOptions.interactive ?? false,
-      });
-    } catch (_e) {
-      const msg = 'Login required — session missing or expired';
-      appendLog(accountId, { level: 'error', message: msg });
-      updateAccount(accountId, { status: 'expired', lastError: msg });
-      onStatus?.('error', `${provider.displayName}: ${msg}`, accountId);
-      return;
+      try {
+        await ensureAuthenticated(account.provider, accountId, {
+          interactive: effectiveOptions.interactive ?? false,
+        });
+      } catch (_e) {
+        const msg = 'Login required — session missing or expired';
+        appendLog(accountId, { level: 'error', message: msg });
+        updateAccount(accountId, { status: 'expired', lastError: msg });
+        onStatus?.('error', `${provider.displayName}: ${msg}`, accountId);
+        return;
+      }
     }
 
-    const ses = getSession(accountId);
+    const ses = provider.local ? null : getSession(accountId);
     try {
       const reparsed = await withVaultAccessAsync(accountId, () =>
         reparseOutdated(vaultPath, provider, account.email || account.id, {
