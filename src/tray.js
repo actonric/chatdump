@@ -34,6 +34,14 @@ const { shortenError, truncateMenuText } = require('./menu-text');
 
 let tray = null;
 const providerIconCache = new Map();
+
+// Windows crashes the app (access violation in chatdump.exe) when the tray's context menu is replaced while
+// it is open, and a sync replaces it on every progress update. So on Windows the tray keeps no menu of its
+// own: a click builds the current one and pops it up, and updates while it is open wait for the next click.
+// shownMenu keeps the open menu referenced so it is not collected while on screen.
+const popUpMenuOnClick = process.platform === 'win32';
+let latestMenu = null;
+let shownMenu = null;
 function providerIcon(provider) {
   if (!provider?.iconAsset) return undefined;
   if (providerIconCache.has(provider.name)) return providerIconCache.get(provider.name);
@@ -502,7 +510,8 @@ function buildMenu() {
   });
 
   const menu = Menu.buildFromTemplate(template);
-  tray.setContextMenu(menu);
+  if (popUpMenuOnClick) latestMenu = menu;
+  else tray.setContextMenu(menu);
   tray.setToolTip(`chatdump — ${header}`);
   applyTrayIcon();
 }
@@ -681,6 +690,16 @@ function createTray() {
 
   tray = new Tray(idleIcon);
   buildMenu();
+  if (popUpMenuOnClick) {
+    const popUp = () => {
+      buildMenu();
+      if (!tray || !latestMenu) return;
+      shownMenu = latestMenu;
+      tray.popUpContextMenu(shownMenu);
+    };
+    tray.on('click', popUp);
+    tray.on('right-click', popUp);
+  }
 
   return { tray, onStatus, buildMenu };
 }
