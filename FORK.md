@@ -96,6 +96,15 @@ writes only its own files in the Drive folder `Claude session backups/live/chats
 names are `Mac-<host>` and `PC-<host>`. The dotfiles backup copies an account to Drive only from the machine
 that synced it last.
 
+A standby checks the login of each account it skips, with one cheap request per account each run
+(`checkLogin` on the claude and openai providers), and records `loginOk`, `loginCheckedAt` and `loginResult`
+in its machine file; a lapsed one also marks the account in the tray. A sync on any machine that stops at
+"Login required" is recorded there too. The dotfiles backup reads these to warn Richard (`backup/README.md`,
+"chatdump health"). On the PC its hourly job also starts chatdump again when it is not running.
+
+On Windows the tray keeps no context menu of its own: a click builds one and pops it up. Replacing an open
+tray menu crashed chatdump.exe there, and a sync replaced it on every progress update.
+
 The role is `CHATDUMP_ROLE`, else the `machineRole` setting in `config.json`, else `standby` on Windows and
 `primary` elsewhere. A standby that cannot find the Drive folder does not sync. The folder is found from
 `CHATDUMP_SHARED_DIR`, `THREADS_BACKUP_DIR`, Google Drive drive letters on Windows, or
@@ -103,7 +112,7 @@ The role is `CHATDUMP_ROLE`, else the `machineRole` setting in `config.json`, el
 
 ## Build and install
 
-Tests: `npm test` (Node's test runner).
+Tests: `npm test` (Node's test runner). It passes on the PC too; four macOS-only installer tests skip there.
 
 Mac (Apple silicon, unsigned):
 
@@ -117,7 +126,7 @@ Install: quit chatdump, `rm -rf /Applications/chatdump.app`, then
 `DEBUG=1 /Applications/chatdump.app/Contents/MacOS/chatdump`; `grep skipped` in that output says why a file
 was not saved.
 
-Windows: `npx electron-builder --win zip --x64 --publish never` gives
+Windows, on the Mac or on the PC itself: `npx electron-builder --win zip --x64 --publish never` gives
 `dist-electron/chatdump-<version>-win.zip`. Copy it to the Drive folder `Claude session backups/installers/`
 as `chatdump-windows-<commit>.zip` (the version number does not change between fork builds), update the
 commit and any new behaviour in `chatdump-windows-README.txt` there, and delete the older zip.
