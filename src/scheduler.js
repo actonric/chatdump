@@ -15,6 +15,7 @@ const { writeRawCache } = require('./cache');
 const { reparseOutdated } = require('./reparse');
 const { appendLog } = require('./synclog');
 const { accountKey, createStandby } = require('./standby');
+const { isAuthExpiredError } = require('./providers/request');
 
 // Which machine syncs which account when both the Mac and the PC run chatdump (see standby.js).
 let standbyState = null;
@@ -175,6 +176,7 @@ async function syncAccount(accountId, onStatus, options = {}) {
         const msg = 'Login required — session missing or expired';
         appendLog(accountId, { level: 'error', message: msg });
         updateAccount(accountId, { status: 'expired', lastError: msg });
+        recordStandby(account, provider, { ok: false, message: msg });
         onStatus?.('error', `${provider.displayName}: ${msg}`, accountId);
         return;
       }
@@ -399,6 +401,35 @@ async function syncAccount(accountId, onStatus, options = {}) {
   }
 }
 
+const LOGIN_REQUIRED = 'Login required — session missing or expired';
+
+// On a standby, check the login of an account it skipped, so a lapsed one shows (in the tray, and through
+// the machine file in the backup status) before the standby has to take over. A network error leaves the
+// result unknown and records nothing.
+async function checkSkippedLogin(account, provider, onStatus) {
+  if (provider.local || typeof provider.checkLogin !== 'function') return;
+  let result;
+  try {
+    await ensureAuthenticated(account.provider, account.id, { interactive: false });
+    await provider.checkLogin(getSession(account.id));
+    result = { ok: true, message: 'login ok' };
+  } catch (e) {
+    if (!isAuthExpiredError(e)) {
+      console.error(`[standby] login check for ${account.email} failed: ${e.message}`);
+      return;
+    }
+    result = { ok: false, message: LOGIN_REQUIRED };
+    appendLog(account.id, { level: 'error', message: `${LOGIN_REQUIRED} (standby login check)` });
+    updateAccount(account.id, { status: 'expired', lastError: LOGIN_REQUIRED });
+    onStatus?.('error', `${provider.displayName}: ${LOGIN_REQUIRED}`, account.id);
+  }
+  try {
+    standby().recordLogin(standbyKey(account, provider), result);
+  } catch (e) {
+    console.error(`[standby] ${e.message}`);
+  }
+}
+
 async function syncAll(onStatus, options = {}) {
   const { scheduled = false, ...syncOptions } = options;
   const accounts = scheduled ? getAccounts().filter((a) => a.autoSync) : getAccounts();
@@ -422,6 +453,7 @@ async function syncAll(onStatus, options = {}) {
             event: 'skipped',
             message: decision.reason,
           });
+          await checkSkippedLogin(account, provider, onStatus);
           continue;
         }
       }
