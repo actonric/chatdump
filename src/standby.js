@@ -136,7 +136,8 @@ function createStandby({
     return decide({ role, machine, key, machines: readMachines(dir) });
   }
 
-  function recordSync(key, result) {
+  // Merge fields into this machine's entry for one account and write the machine file.
+  function updateEntry(key, fields) {
     const dir = sharedDir();
     if (!dir) return;
     const file = machineFile(dir);
@@ -148,12 +149,7 @@ function createStandby({
     }
     const now = new Date().toISOString();
     const accounts = { ...(data.accounts || {}) };
-    accounts[key] = {
-      ...(accounts[key] || {}),
-      lastAttempt: now,
-      ...(result.ok ? { lastSuccess: now } : {}),
-      lastResult: result.message || '',
-    };
+    accounts[key] = { ...(accounts[key] || {}), ...fields(now) };
     try {
       fs.mkdirSync(path.dirname(file), { recursive: true });
       atomicWriteFileSync(
@@ -163,10 +159,30 @@ function createStandby({
     } catch (e) {
       console.error(`[standby] could not write ${file}: ${e.message}`);
     }
+  }
+
+  function recordSync(key, result) {
+    updateEntry(key, (now) => ({
+      lastAttempt: now,
+      ...(result.ok ? { lastSuccess: now } : {}),
+      lastResult: result.message || '',
+    }));
     log({ account: key, event: result.ok ? 'synced' : 'failed', message: result.message || '' });
   }
 
-  return { machine, role, sharedDir, shouldSync, recordSync, log };
+  // A standby skips accounts the primary keeps up, so a login that lapses there goes unnoticed until the
+  // standby is needed. The scheduler checks each skipped login instead, and the result goes in the machine
+  // file (loginOk, loginCheckedAt, loginResult), where the dotfiles backup status reports a lapsed one.
+  function recordLogin(key, result) {
+    updateEntry(key, (now) => ({
+      loginCheckedAt: now,
+      loginOk: Boolean(result.ok),
+      loginResult: result.message || '',
+    }));
+    if (!result.ok) log({ account: key, event: 'login-failed', message: result.message || '' });
+  }
+
+  return { machine, role, sharedDir, shouldSync, recordSync, recordLogin, log };
 }
 
 module.exports = { STALE_HOURS, accountKey, createStandby, decide, findSharedDir, machineName };

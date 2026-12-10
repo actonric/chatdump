@@ -47,6 +47,9 @@ function makeFsStub({ dirs = [], writable = [], symlinks = {}, files = new Set()
   };
 }
 
+// The command-line installer is macOS-only, and these cases build POSIX paths that path.join rewrites on Windows.
+const macOnly = process.platform === 'win32' && 'macOS-only installer';
+
 test('pickWritableTarget returns the first existing + writable candidate', () => {
   const fsStub = makeFsStub({
     dirs: ['/opt/homebrew/bin', '/usr/local/bin'],
@@ -74,7 +77,9 @@ test('pickWritableTarget returns null when nothing is writable', () => {
   assert.equal(pickWritableTarget(['/opt/homebrew/bin', '/usr/local/bin'], fsStub), null);
 });
 
-test('computeInstallStatus reports installed when a candidate symlink resolves to the wrapper', () => {
+test('computeInstallStatus reports installed when a candidate symlink resolves to the wrapper', {
+  skip: macOnly,
+}, () => {
   const wrapperRealPath = '/Applications/chatdump.app/Contents/Resources/bin/chatdump';
   const fsStub = makeFsStub({
     symlinks: { [`/usr/local/bin/${CLI_NAME}`]: wrapperRealPath },
@@ -125,7 +130,7 @@ test('computeInstallStatus ignores a regular file (not a symlink) at the candida
   assert.deepEqual(status, { installed: false, path: null });
 });
 
-test('linkIntoTarget creates the symlink when nothing exists yet', () => {
+test('linkIntoTarget creates the symlink when nothing exists yet', { skip: macOnly }, () => {
   const calls = [];
   const fsStub = makeFsStub({});
   fsStub.symlinkSync = (wrapperPath, symlinkPath) =>
@@ -138,7 +143,7 @@ test('linkIntoTarget creates the symlink when nothing exists yet', () => {
   assert.deepEqual(calls, [['symlink', '/wrapper/chatdump', `/usr/local/bin/${CLI_NAME}`]]);
 });
 
-test('linkIntoTarget replaces a pre-existing symlink', () => {
+test('linkIntoTarget replaces a pre-existing symlink', { skip: macOnly }, () => {
   const calls = [];
   const fsStub = makeFsStub({ symlinks: { [`/usr/local/bin/${CLI_NAME}`]: '/old/wrapper' } });
   fsStub.symlinkSync = (wrapperPath, symlinkPath) =>
@@ -154,7 +159,7 @@ test('linkIntoTarget replaces a pre-existing symlink', () => {
   ]);
 });
 
-test('linkIntoTarget refuses to clobber a regular (non-symlink) file', () => {
+test('linkIntoTarget refuses to clobber a regular (non-symlink) file', { skip: macOnly }, () => {
   const fsStub = makeFsStub({ files: new Set([`/usr/local/bin/${CLI_NAME}`]) });
 
   assert.throws(

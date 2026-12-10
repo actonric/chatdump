@@ -97,6 +97,15 @@ const provider = {
     }
   },
 
+  // A cheap check that the login still works, for a standby that is not syncing this account. Throws
+  // AUTH_EXPIRED when the session has no access token; a network error is thrown as it is.
+  async checkLogin(ses, options = {}) {
+    const authSession = await makeRequest(`${BASE}/api/auth/session`, ses, undefined, {
+      signal: options.signal,
+    });
+    if (!authSession?.accessToken) throw new Error('AUTH_EXPIRED');
+  },
+
   async fetchConversationById(ses, conversationId, options = {}) {
     const token = await provider.getAccessToken(ses, { signal: options.signal });
     if (!token) {

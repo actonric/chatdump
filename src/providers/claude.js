@@ -179,6 +179,12 @@ const provider = {
     }
   },
 
+  // A cheap check that the login still works, for a standby that is not syncing this account. Throws
+  // AUTH_EXPIRED when it does not.
+  async checkLogin(ses, options = {}) {
+    await makeRequest(`${BASE}/api/organizations`, ses, undefined, { signal: options.signal });
+  },
+
   // Knowledge in the Projects this account created (not ones others share with it): the instructions,
   // text documents and uploaded files, under <account>/projects/<name>-<id>/. Returns counts.
   backupProjects(ses, options = {}) {

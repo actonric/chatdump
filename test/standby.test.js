@@ -72,12 +72,41 @@ test('each machine writes only its own heartbeat and log, and the standby reads 
   );
 });
 
+test('a standby records each login check without counting it as a sync', () => {
+  const shared = fs.mkdtempSync(path.join(os.tmpdir(), 'chatdump-standby-'));
+  const store = { get: (k) => (k === 'sharedDir' ? shared : undefined) };
+  const pc = createStandby({ store, platform: 'win32', host: 'pc', env: {} });
+  pc.recordSync(KEY, { ok: true, message: 'Synced 3 files' });
+  pc.recordLogin(KEY, { ok: true, message: 'login ok' });
+  pc.recordLogin('chatgpt/me@x', { ok: false, message: 'Login required' });
+
+  const file = JSON.parse(
+    fs.readFileSync(path.join(shared, '.chatdump', 'machines', 'PC-pc.json'), 'utf8'),
+  );
+  assert.equal(file.accounts[KEY].lastResult, 'Synced 3 files');
+  assert.equal(file.accounts[KEY].loginOk, true);
+  assert.ok(file.accounts[KEY].lastSuccess);
+  assert.equal(file.accounts['chatgpt/me@x'].loginOk, false);
+  assert.equal(file.accounts['chatgpt/me@x'].lastSuccess, undefined);
+  assert.ok(file.accounts['chatgpt/me@x'].loginCheckedAt);
+
+  const log = fs
+    .readFileSync(path.join(shared, '.chatdump', 'logs', 'PC-pc.jsonl'), 'utf8')
+    .trim()
+    .split('\n');
+  assert.deepEqual(
+    log.map((l) => JSON.parse(l).event),
+    ['synced', 'login-failed'],
+  );
+});
+
 test('a standby without the Drive folder does not sync', () => {
+  // Not win32: there every drive letter is searched, and a machine with Google Drive would find it.
   const pc = createStandby({
     store: { get: () => undefined },
-    platform: 'win32',
+    platform: 'linux',
     host: 'pc',
-    env: {},
+    env: { CHATDUMP_ROLE: 'standby' },
     home: '/nonexistent',
   });
   assert.equal(pc.shouldSync(KEY).sync, false);
