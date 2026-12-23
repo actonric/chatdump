@@ -56,6 +56,13 @@ All per account, in the vault under `<provider>/<account>/`:
   dropped. Pasted files and images go to `assets/<thread id>/`; only files in Codex's own attachments and
   temporary folders are copied, since reading a file elsewhere (Desktop, iCloud) can hang on a macOS privacy
   prompt or a download. A thread is read again only when its file size, time or title changes.
+- **Sign in with Chrome** (`src/chrome-login.js`, `chrome-login-ui.js`, `account-relogin.js`): "Re-login with
+  Chrome…" on a Claude or ChatGPT account, and "(sign in with Chrome)…" under Add Account. The built-in login
+  window cannot do Google sign-in (Google sends the email page back blank) or passkeys. This opens the real
+  Chrome on a new empty profile, with no debugging switches, and waits for "I've signed in" or for that Chrome
+  to quit. It then opens the profile again, hidden, reads the service's cookies over a pipe (not a port, which
+  any program could connect to), checks the login works, saves it and deletes the profile. Hidden when Chrome
+  is not installed. Continue with email in the built-in window also works for personal Claude.
 - **Mac/PC standby** (`src/standby.js`, below).
 
 ## Service endpoints the fork relies on

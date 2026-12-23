@@ -19,6 +19,7 @@ const provider = {
   iconAsset: 'assets/providers/openai.png',
   baseUrl: BASE,
   loginUrl: `${BASE}/auth/login`,
+  chromeLogin: true, // offer "Sign in with Chrome" (chrome-login.js)
   subdir: 'chatgpt',
   cookieName: '__Secure-next-auth.session-token',
   cookiePrefix: true,

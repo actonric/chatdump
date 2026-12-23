@@ -30,6 +30,8 @@ const { getTrayIconState } = require('./tray-state');
 const { readStartAtLogin, toggleStartAtLogin } = require('./login-item');
 const { removeAccountSafely } = require('./account-removal');
 const { addAccount } = require('./account-add');
+const { reloginWithChrome } = require('./account-relogin');
+const { CANCELLED, isChromeLoginAvailable, openChromeLogin } = require('./chrome-login-ui');
 const { shortenError, truncateMenuText } = require('./menu-text');
 
 let tray = null;
@@ -315,6 +317,20 @@ function buildMenu() {
       },
     });
     sub.push({
+      label: 'Re-login with Chrome…',
+      visible: isChromeLoginAvailable(provider),
+      click: async () => {
+        const result = await reloginWithChrome(account, provider, {
+          openChromeLogin,
+          getSession,
+          updateAccount,
+          onAccountsChanged: buildMenu,
+          logger: (message) => console.log(message),
+        });
+        if (!result.ok) await showChromeLoginError(result.error);
+      },
+    });
+    sub.push({
       label: 'Remove Account',
       click: async () => {
         const result = await removeAccountSafely(account, {
@@ -347,14 +363,25 @@ function buildMenu() {
   });
 
   // --- Add Account submenu ---
-  const addAccountSubmenu = allProviders().map((prov) => {
-    if (prov.local) return localSourceMenuItem(prov);
+  const addAccountSubmenu = allProviders().flatMap((prov) => {
+    if (prov.local) return [localSourceMenuItem(prov)];
+    const items = [addAccountMenuItem(prov, prov.displayName, openLoginWindow)];
+    if (isChromeLoginAvailable(prov)) {
+      const label = `${prov.displayName} (sign in with Chrome)…`;
+      items.push(
+        addAccountMenuItem(prov, label, () => openChromeLogin(prov), showChromeLoginError),
+      );
+    }
+    return items;
+  });
+
+  function addAccountMenuItem(prov, label, openLogin, onError) {
     return {
-      label: prov.displayName,
+      label,
       click: async () => {
         if (!(await confirmChatGptSideEffect(prov))) return;
-        await addAccount(prov, {
-          openLoginWindow,
+        const result = await addAccount(prov, {
+          openLoginWindow: openLogin,
           getSession,
           upsertAccount,
           updateAccount,
@@ -367,9 +394,10 @@ function buildMenu() {
             }),
           logger: (message) => console.log(message),
         });
+        if (!result.ok) await onError?.(result.error);
       },
     };
-  });
+  }
 
   // A local source has nothing to log in to: adding it creates the account and starts the first sync.
   function localSourceMenuItem(prov) {
@@ -547,6 +575,16 @@ function buildUpdateItem() {
     enabled: update.supported,
     click: () => checkForUpdates(),
   };
+}
+
+async function showChromeLoginError(error) {
+  if (error === CANCELLED) return;
+  await dialog.showMessageBox({
+    type: 'error',
+    title: 'Chrome sign-in did not work',
+    message: 'Could not sign in with Chrome',
+    detail: error,
+  });
 }
 
 async function showStartAtLoginError(error) {

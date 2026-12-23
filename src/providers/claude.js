@@ -31,6 +31,7 @@ const provider = {
   iconAsset: 'assets/providers/claude.png',
   baseUrl: BASE,
   loginUrl: `${BASE}/login`,
+  chromeLogin: true, // offer "Sign in with Chrome" (chrome-login.js)
   subdir: 'claude',
   cookieName: 'sessionKey',
   meEndpoint: `${BASE}/api/bootstrap`,

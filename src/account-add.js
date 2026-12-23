@@ -149,4 +149,4 @@ async function addAccount(provider, deps) {
   }
 }
 
-module.exports = { addAccount, _test: { resolveAccountInfo } };
+module.exports = { addAccount, copyProviderCookies, _test: { resolveAccountInfo } };
