@@ -14,6 +14,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { chromeUserAgent } = require('./user-agent');
 const { createTray } = require('./tray');
+const { cleanUpChromeLogins } = require('./chrome-login-ui');
 const { startScheduler, stopScheduler, stopAllSyncs } = require('./scheduler');
 const { store, getAccounts, upsertAccount } = require('./store');
 const { allProviders } = require('./providers');
@@ -130,6 +131,9 @@ if (hasSingleInstanceLock) {
   app.whenReady().then(async () => {
     ensureDefaultVaultPath();
     await cleanupOrphanPartitions();
+    cleanUpChromeLogins().catch((e) => {
+      console.error(`[main] Could not remove old Chrome sign-in profiles: ${e.message}`);
+    });
 
     const startAtLogin = applyStartAtLoginDefault(app, store);
     if (!startAtLogin.ok) {
