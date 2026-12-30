@@ -59,10 +59,14 @@ All per account, in the vault under `<provider>/<account>/`:
 - **Sign in with Chrome** (`src/chrome-login.js`, `chrome-login-ui.js`, `account-relogin.js`): "Re-login with
   Chrome…" on a Claude or ChatGPT account, and "(sign in with Chrome)…" under Add Account. The built-in login
   window cannot do Google sign-in (Google sends the email page back blank) or passkeys. This opens the real
-  Chrome on a new empty profile, with no debugging switches, and waits for "I've signed in" or for that Chrome
-  to quit. It then opens the profile again, hidden, reads the service's cookies over a pipe (not a port, which
-  any program could connect to), checks the login works, saves it and deletes the profile. Hidden when Chrome
-  is not installed. Continue with email in the built-in window also works for personal Claude.
+  Chrome on a profile kept only for chatdump (`chrome-profile` in chatdump's app data folder), with no debugging
+  switches, and waits for "I've signed in" or for that Chrome to quit. It then opens the profile again, hidden,
+  reads the service's cookies over a pipe (not a port, which any program could connect to), checks the login
+  works and saves it. The profile stays, so an extension installed in it (LastPass) is there next time, and a
+  Google login may stay too. The service's own cookies are deleted after every sign-in, also a cancelled one, so
+  two accounts do not mix. Everyday Chrome profiles cannot be used: Chrome 136 and later ignore the debugging
+  switches there. To start over, quit that Chrome and delete `chrome-profile`. Hidden when Chrome is not
+  installed. Continue with email in the built-in window also works for personal Claude.
 - **Mac/PC standby** (`src/standby.js`, below).
 
 ## Service endpoints the fork relies on

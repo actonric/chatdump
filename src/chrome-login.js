@@ -1,11 +1,14 @@
 // Sign in with the real Chrome instead of the built-in login window. Google refuses embedded browsers and
 // passkeys do not work in one, so an account that can only use Google cannot sign in there.
 //
-// Chrome is opened as the person would open it, on a new empty profile and without any debugging or
-// automation switch. Only once that Chrome has quit is the same profile opened again, hidden, to read the
-// provider's cookies. That second run talks over a pipe (--remote-debugging-pipe), never a port, because any
-// program on the computer could connect to a port and take the login. The profile, which holds a Google
-// login, is then deleted.
+// Chrome is opened as the person would open it, on a profile kept only for chatdump and without any debugging
+// or automation switch. The person's everyday profiles cannot be used: Chrome 136 and later ignore the
+// debugging switches there. The profile is kept so that extensions, such as a password manager, stay installed.
+//
+// Only once that Chrome has quit is the same profile opened again, hidden, to read the provider's cookies.
+// That second run talks over a pipe (--remote-debugging-pipe), never a port, because any program on the
+// computer could connect to a port and take the login. It also signs the profile out of the provider, by
+// deleting the cookies here, so that the next sign-in can be for another account.
 //
 // Nothing here needs Electron, so it can be tested with plain Node; the window is in chrome-login-ui.js.
 
@@ -14,7 +17,9 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const PROFILE_PREFIX = 'chrome-sign-in-';
+const PROFILE_DIR = 'chrome-profile';
+// Builds before 2026-12-30 made a new profile for each sign-in.
+const OLD_PROFILE_PREFIX = 'chrome-sign-in-';
 const QUIT_TIMEOUT_MS = 15_000;
 const READ_TIMEOUT_MS = 30_000;
 
@@ -100,8 +105,66 @@ function askToQuit(child) {
   }
 }
 
-// Read every cookie in a profile that no Chrome is using.
-async function readProfileCookies(chromePath, profileDir) {
+// The cookies that keep the profile signed in to a provider, including those of its separate login site.
+function cookiesToClear(cookies, domains) {
+  return cookies.filter((c) => {
+    const host = c.domain.replace(/^\./, '');
+    return domains.some((domain) => host === domain || host.endsWith(`.${domain}`));
+  });
+}
+
+// Chrome's debugging protocol over the pipe: JSON messages, each ended by a NUL.
+function connect(child) {
+  const [, , , toChrome, fromChrome] = child.stdio;
+  const waiting = new Map();
+  let nextId = 1;
+  let rest = Buffer.alloc(0);
+  let closed = null;
+  const fail = (error) => {
+    closed = error;
+    for (const { reject } of waiting.values()) reject(error);
+    waiting.clear();
+  };
+  toChrome.on('error', () => {});
+  fromChrome.on('error', () => {});
+  fromChrome.on('data', (chunk) => {
+    rest = Buffer.concat([rest, chunk]);
+    for (let end = rest.indexOf(0); end !== -1; end = rest.indexOf(0)) {
+      const message = JSON.parse(rest.subarray(0, end).toString('utf8'));
+      rest = rest.subarray(end + 1);
+      const request = waiting.get(message.id);
+      if (!request) continue;
+      waiting.delete(message.id);
+      if (message.error) request.reject(new Error(message.error.message));
+      else request.resolve(message.result);
+    }
+  });
+  child.once('error', fail);
+  child.once('exit', () => fail(new Error('Chrome quit before its cookies were read')));
+
+  return (method, params = {}, sessionId = undefined) =>
+    new Promise((resolve, reject) => {
+      if (closed) return reject(closed);
+      const id = nextId++;
+      waiting.set(id, { resolve, reject });
+      toChrome.write(`${JSON.stringify({ id, method, params, sessionId })}\0`);
+    });
+}
+
+async function clearLogin(send, cookies, domains) {
+  // Single cookies can only be deleted through a page.
+  const { targetId } = await send('Target.createTarget', { url: 'about:blank' });
+  const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
+  for (const { name, domain, path: cookiePath, partitionKey } of cookiesToClear(cookies, domains)) {
+    const cookie = { name, domain, path: cookiePath, partitionKey };
+    await send('Network.deleteCookies', cookie, sessionId);
+  }
+  const left = cookiesToClear((await send('Storage.getCookies')).cookies, domains);
+  if (left.length > 0) throw new Error(`${left.length} cookies could not be deleted`);
+}
+
+// Read every cookie in a profile that no Chrome is using, then delete the ones for `clearDomains`.
+async function takeProfileCookies(chromePath, profileDir, clearDomains, logger = console.log) {
   const child = childProcess.spawn(
     chromePath,
     [
@@ -115,35 +178,35 @@ async function readProfileCookies(chromePath, profileDir) {
     { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'], windowsHide: true },
   );
   const exited = waitForExit(child);
-  const [, , , toChrome, fromChrome] = child.stdio;
-  toChrome.on('error', () => {});
-  fromChrome.on('error', () => {});
-
-  const reply = new Promise((resolve, reject) => {
-    const chunks = [];
-    fromChrome.on('data', (chunk) => {
-      chunks.push(chunk);
-      if (!chunk.includes(0)) return;
-      // Messages are JSON, each ended by a NUL.
-      const parts = Buffer.concat(chunks).toString('utf8').split('\0');
-      chunks.length = 0;
-      chunks.push(Buffer.from(parts.pop()));
-      for (const part of parts) {
-        const message = JSON.parse(part);
-        if (message.id !== 1) continue;
-        if (message.error) reject(new Error(message.error.message));
-        else resolve(message.result.cookies);
-      }
-    });
-    exited.then(() => reject(new Error('Chrome quit before its cookies were read')), reject);
-  });
-
+  exited.catch(() => {});
+  const send = connect(child);
   try {
-    toChrome.write(`${JSON.stringify({ id: 1, method: 'Storage.getCookies' })}\0`);
-    return await withTimeout(reply, READ_TIMEOUT_MS, 'Chrome did not hand over the login in time');
+    const { cookies } = await withTimeout(
+      send('Storage.getCookies'),
+      READ_TIMEOUT_MS,
+      'Chrome did not hand over the login in time',
+    );
+    // The login is already read, so a failure here must not lose it. A login left behind shows up next time
+    // as the wrong account, which reloginWithChrome refuses.
+    await withTimeout(clearLogin(send, cookies, clearDomains), READ_TIMEOUT_MS, 'timed out').catch(
+      (e) => logger(`[chrome-login] Could not sign the Chrome profile out: ${e.message}`),
+    );
+    return cookies;
   } finally {
-    toChrome.write(`${JSON.stringify({ id: 2, method: 'Browser.close' })}\0`);
+    send('Browser.close').catch(() => {});
     await withTimeout(exited, QUIT_TIMEOUT_MS, 'quit').catch(() => child.kill('SIGKILL'));
+  }
+}
+
+// Chrome on macOS and Linux marks a profile in use with a link named after the computer and process. Starting
+// a second Chrome on it only opens a tab in the first, and its cookies cannot be read.
+function isProfileInUse(profileDir) {
+  try {
+    const pid = Number(fs.readlinkSync(path.join(profileDir, 'SingletonLock')).split('-').pop());
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -157,10 +220,10 @@ async function removeProfile(profileDir) {
   });
 }
 
-// Profiles left by a crash or a forced quit hold a Google login, so they are deleted at the next start.
+// Older builds could leave a profile behind after a crash. It may hold a Google login, so delete it.
 async function removeLeftoverProfiles(parentDir) {
   const names = await fs.promises.readdir(parentDir).catch(() => []);
-  for (const name of names.filter((n) => n.startsWith(PROFILE_PREFIX))) {
+  for (const name of names.filter((n) => n.startsWith(OLD_PROFILE_PREFIX))) {
     await removeProfile(path.join(parentDir, name)).catch(() => {});
   }
 }
@@ -168,46 +231,46 @@ async function removeLeftoverProfiles(parentDir) {
 // Open Chrome on the provider's login page, wait for the person, and return the provider's cookies.
 // waitForPerson({ chromeExited }) resolves to 'done' or 'cancel'; Chrome being quit also counts as done.
 async function signInWithChrome({ provider, parentDir, chromePath, waitForPerson }) {
-  const profileDir = await fs.promises.mkdtemp(path.join(parentDir, PROFILE_PREFIX));
-  try {
-    const child = childProcess.spawn(
-      chromePath,
-      [
-        `--user-data-dir=${profileDir}`,
-        '--no-first-run',
-        '--no-default-browser-check',
-        '--new-window',
-        provider.loginUrl,
-      ],
-      { stdio: 'ignore' },
-    );
-    const exited = waitForExit(child);
-    const chromeExited = exited.then(() => 'done');
-    let answer;
-    try {
-      answer = await Promise.race([chromeExited, waitForPerson({ chromeExited })]);
-    } finally {
-      if (child.pid && child.exitCode === null && child.signalCode === null) {
-        askToQuit(child);
-        await withTimeout(exited, QUIT_TIMEOUT_MS, 'quit').catch(() => {
-          child.kill('SIGKILL');
-          return exited;
-        });
-      }
-    }
-    if (answer === 'cancel') return null;
-
-    const cookies = providerCookies(
-      await readProfileCookies(chromePath, profileDir),
-      provider.baseUrl,
-    );
-    if (!cookies.some((c) => isAuthCookie(provider, c.name))) {
-      throw new Error(`Chrome was closed before you were signed in to ${provider.displayName}.`);
-    }
-    return cookies;
-  } finally {
-    await removeProfile(profileDir);
+  const profileDir = path.join(parentDir, PROFILE_DIR);
+  await fs.promises.mkdir(profileDir, { recursive: true, mode: 0o700 });
+  if (isProfileInUse(profileDir)) {
+    throw new Error("chatdump's Chrome is still open from last time. Quit it, then try again.");
   }
+
+  const child = childProcess.spawn(
+    chromePath,
+    [
+      `--user-data-dir=${profileDir}`,
+      '--no-first-run',
+      '--no-default-browser-check',
+      '--new-window',
+      provider.loginUrl,
+    ],
+    { stdio: 'ignore' },
+  );
+  const exited = waitForExit(child);
+  const chromeExited = exited.then(() => 'done');
+  let answer;
+  try {
+    answer = await Promise.race([chromeExited, waitForPerson({ chromeExited })]);
+  } finally {
+    if (child.pid && child.exitCode === null && child.signalCode === null) {
+      askToQuit(child);
+      await withTimeout(exited, QUIT_TIMEOUT_MS, 'quit').catch(() => {
+        child.kill('SIGKILL');
+        return exited;
+      });
+    }
+  }
+
+  // Also after a cancel: the person may have signed in first, and that login must not stay in the profile.
+  const taken = await takeProfileCookies(chromePath, profileDir, provider.chromeLoginDomains);
+  if (answer === 'cancel') return null;
+  const cookies = providerCookies(taken, provider.baseUrl);
+  if (!cookies.some((c) => isAuthCookie(provider, c.name))) {
+    throw new Error(`Chrome was closed before you were signed in to ${provider.displayName}.`);
+  }
+  return cookies;
 }
 
 module.exports = {
@@ -215,5 +278,13 @@ module.exports = {
   isAuthCookie,
   removeLeftoverProfiles,
   signInWithChrome,
-  _test: { chromeCandidates, domainMatches, providerCookies, PROFILE_PREFIX },
+  _test: {
+    chromeCandidates,
+    cookiesToClear,
+    domainMatches,
+    isProfileInUse,
+    providerCookies,
+    OLD_PROFILE_PREFIX,
+    PROFILE_DIR,
+  },
 };

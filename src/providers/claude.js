@@ -32,6 +32,7 @@ const provider = {
   baseUrl: BASE,
   loginUrl: `${BASE}/login`,
   chromeLogin: true, // offer "Sign in with Chrome" (chrome-login.js)
+  chromeLoginDomains: ['claude.ai', 'claude.com', 'anthropic.com'], // signed out of in chatdump's Chrome after each sign-in
   subdir: 'claude',
   cookieName: 'sessionKey',
   meEndpoint: `${BASE}/api/bootstrap`,
