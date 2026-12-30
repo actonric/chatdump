@@ -24,6 +24,7 @@ function waitWindowHtml(provider) {
 </style>
 <p>Sign in to <b>${provider.displayName}</b> in the Chrome window that just opened. When you can see your
 chats, click the button below or ${quit}.</p>
+<p>This Chrome is only for chatdump. Extensions you add to it, such as a password manager, stay installed.</p>
 <a class="done" href="https://chatdump.invalid/done">I’ve signed in</a>
 <a href="https://chatdump.invalid/cancel">Cancel</a>`;
 }
@@ -32,7 +33,7 @@ chats, click the button below or ${quit}.</p>
 function waitForPerson(provider, { chromeExited }) {
   return new Promise((resolve) => {
     const width = 380;
-    const height = 190;
+    const height = 250;
     const area = screen.getPrimaryDisplay().workArea;
     const win = new BrowserWindow({
       width,

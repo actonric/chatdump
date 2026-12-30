@@ -20,6 +20,7 @@ const provider = {
   baseUrl: BASE,
   loginUrl: `${BASE}/auth/login`,
   chromeLogin: true, // offer "Sign in with Chrome" (chrome-login.js)
+  chromeLoginDomains: ['chatgpt.com', 'openai.com'], // signed out of in chatdump's Chrome after each sign-in
   subdir: 'chatgpt',
   cookieName: '__Secure-next-auth.session-token',
   cookiePrefix: true,

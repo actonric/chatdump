@@ -7,7 +7,14 @@ const {
   findChrome,
   isAuthCookie,
   removeLeftoverProfiles,
-  _test: { domainMatches, providerCookies, PROFILE_PREFIX },
+  _test: {
+    cookiesToClear,
+    domainMatches,
+    isProfileInUse,
+    providerCookies,
+    OLD_PROFILE_PREFIX,
+    PROFILE_DIR,
+  },
 } = require('../src/chrome-login');
 const { reloginWithChrome } = require('../src/account-relogin');
 
@@ -90,13 +97,46 @@ test('isAuthCookie accepts split cookies only for providers that split them', ()
   assert.ok(!isAuthCookie({ cookieName: 'sessionKey' }, 'sessionKeyLC'));
 });
 
-test('removeLeftoverProfiles deletes only Chrome sign-in profiles', async () => {
+test('removeLeftoverProfiles deletes old one-time profiles and keeps the permanent one', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chatdump-test-'));
-  fs.mkdirSync(path.join(dir, `${PROFILE_PREFIX}abc`, 'Default'), { recursive: true });
+  fs.mkdirSync(path.join(dir, `${OLD_PROFILE_PREFIX}abc`, 'Default'), { recursive: true });
   fs.mkdirSync(path.join(dir, 'Partitions'));
+  fs.mkdirSync(path.join(dir, PROFILE_DIR));
   await removeLeftoverProfiles(dir);
-  assert.deepEqual(fs.readdirSync(dir), ['Partitions']);
+  assert.deepEqual(fs.readdirSync(dir), ['Partitions', PROFILE_DIR]);
   await removeLeftoverProfiles(path.join(dir, 'missing'));
+  fs.rmSync(dir, { recursive: true });
+});
+
+test('cookiesToClear signs out of the provider and its login site, and leaves other sites alone', () => {
+  const domains = [
+    '.chatgpt.com',
+    'auth.openai.com',
+    '.google.com',
+    'lastpass.com',
+    '.notopenai.com',
+  ];
+  const cleared = cookiesToClear(
+    domains.map((domain) => chromeCookie({ domain })),
+    require('../src/providers/openai').chromeLoginDomains,
+  );
+  assert.deepEqual(
+    cleared.map((c) => c.domain),
+    ['.chatgpt.com', 'auth.openai.com'],
+  );
+});
+
+test('isProfileInUse is true only while the Chrome holding the profile runs', {
+  skip: process.platform === 'win32',
+}, () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chatdump-test-'));
+  const lock = path.join(dir, 'SingletonLock');
+  assert.equal(isProfileInUse(dir), false);
+  fs.symlinkSync(`my-mac.local-${process.pid}`, lock);
+  assert.equal(isProfileInUse(dir), true);
+  fs.unlinkSync(lock);
+  fs.symlinkSync('my-mac.local-99999999', lock);
+  assert.equal(isProfileInUse(dir), false);
   fs.rmSync(dir, { recursive: true });
 });
 
