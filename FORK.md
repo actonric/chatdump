@@ -65,7 +65,8 @@ All per account, in the vault under `<provider>/<account>/`:
   works and saves it. The profile stays, so an extension installed in it (LastPass) is there next time, and a
   Google login may stay too. The service's own cookies are deleted after every sign-in, also a cancelled one, so
   two accounts do not mix. Everyday Chrome profiles cannot be used: Chrome 136 and later ignore the debugging
-  switches there. To start over, quit that Chrome and delete `chrome-profile`. Hidden when Chrome is not
+  switches there. Claude's login page would make this Chrome listen for devices on the local network (WebRTC),
+  and Little Snitch then asks about each one in chatdump's name, so `quietNetworkArgs` turns that off. To start over, quit that Chrome and delete `chrome-profile`. Hidden when Chrome is not
   installed. Continue with email in the built-in window also works for personal Claude.
 - **Mac/PC standby** (`src/standby.js`, below).
 

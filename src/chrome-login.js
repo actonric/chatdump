@@ -228,6 +228,33 @@ async function removeLeftoverProfiles(parentDir) {
   }
 }
 
+// Claude's login page touches WebRTC, which makes Chrome listen for devices on the local network (mDNS, to
+// hide this computer's address behind a random name). A firewall such as Little Snitch then asks about each
+// device that answers, naming chatdump because it started this Chrome. No login needs WebRTC on the local
+// network, so tell the profile to give pages no local address at all. Only then is it safe to turn the
+// listening off: without the setting, the switch would show pages the real address.
+async function quietNetworkArgs(profileDir) {
+  const file = path.join(profileDir, 'Default', 'Preferences');
+  try {
+    const text = await fs.promises.readFile(file, 'utf8').catch((e) => {
+      if (e.code === 'ENOENT') return '{}';
+      throw e;
+    });
+    const prefs = JSON.parse(text);
+    if (prefs.webrtc?.ip_handling_policy !== 'disable_non_proxied_udp') {
+      prefs.webrtc = { ...prefs.webrtc, ip_handling_policy: 'disable_non_proxied_udp' };
+      await fs.promises.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+      // Replaced in one step, so a crash cannot leave half a file and lose the profile's settings.
+      await fs.promises.writeFile(`${file}.chatdump`, JSON.stringify(prefs), { mode: 0o600 });
+      await fs.promises.rename(`${file}.chatdump`, file);
+    }
+    return ['--disable-features=WebRtcHideLocalIpsWithMdns'];
+  } catch (e) {
+    console.log(`[chrome-login] Could not turn off local network discovery: ${e.message}`);
+    return [];
+  }
+}
+
 // Open Chrome on the provider's login page, wait for the person, and return the provider's cookies.
 // waitForPerson({ chromeExited }) resolves to 'done' or 'cancel'; Chrome being quit also counts as done.
 async function signInWithChrome({ provider, parentDir, chromePath, waitForPerson }) {
@@ -243,6 +270,7 @@ async function signInWithChrome({ provider, parentDir, chromePath, waitForPerson
       `--user-data-dir=${profileDir}`,
       '--no-first-run',
       '--no-default-browser-check',
+      ...(await quietNetworkArgs(profileDir)),
       '--new-window',
       provider.loginUrl,
     ],
@@ -284,6 +312,7 @@ module.exports = {
     domainMatches,
     isProfileInUse,
     providerCookies,
+    quietNetworkArgs,
     OLD_PROFILE_PREFIX,
     PROFILE_DIR,
   },
