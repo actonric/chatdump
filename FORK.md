@@ -40,8 +40,11 @@ All per account, in the vault under `<provider>/<account>/`:
 - **claude.ai meetings** (`meetings/<date> <title>-<id>.md`): summary, attendees and the full transcript.
 - **Memory** (`memory/`): Claude memory per organization; ChatGPT memories and custom instructions
   (`src/providers/openai-extras.js`).
-- **ChatGPT archived chats of any age.** Regular ChatGPT chats are still fetched only inside the sync window
-  (set to 90 days).
+- **ChatGPT archived chats of any age.** Regular ChatGPT chats are fetched when they were started or
+  last used inside the sync window (set to 90 days), so new messages in an older chat are saved too.
+- **List of saved chats** (`.chatdump/synced/<provider>/<account>.json` in the vault, `src/synced-list.js`): what
+  each sync compares against. The settings hold the working copy, which "Remove Account" deletes; this one is used
+  when the account is added again, so its recent chats are not all fetched again. The sync window is not kept.
 - **File names** drop characters macOS refuses (Unicode noncharacters, lone surrogates) and are cut without
   splitting a character (`src/path-utils.js`).
 - **Codex threads** (`codex/<machine>/`, `src/providers/codex.js`): the threads the Codex desktop app, its

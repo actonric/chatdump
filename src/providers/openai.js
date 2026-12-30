@@ -306,10 +306,14 @@ const provider = {
       // settles back to update_time DESC after sync finishes.
       const filtered = allConvs.filter((c) => {
         // The window keeps regular syncs short. Archived chats are exempt: they never reach the top of
-        // the list, so an old one would otherwise never be saved.
-        if (!c._archived && cutoffMs && (timestampToEpochMs(c.create_time) || 0) < cutoffMs) {
-          return false;
-        }
+        // the list, so an old one would otherwise never be saved. A chat started before the window counts
+        // when it was used inside it. Reading a chat does not change its update time (checked 2026-12-30),
+        // so it is fetched once and then only when it changes again.
+        const newestMs = Math.max(
+          timestampToEpochMs(c.create_time) || 0,
+          timestampToEpochMs(c.update_time) || 0,
+        );
+        if (!c._archived && cutoffMs && newestMs < cutoffMs) return false;
         const last = timestamps[c.id]?.update_time;
         const current = normalizeTimestamp(c.update_time);
         return !last || last !== current;
