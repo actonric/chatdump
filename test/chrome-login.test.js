@@ -12,6 +12,7 @@ const {
     domainMatches,
     isProfileInUse,
     providerCookies,
+    quietNetworkArgs,
     OLD_PROFILE_PREFIX,
     PROFILE_DIR,
   },
@@ -137,6 +138,28 @@ test('isProfileInUse is true only while the Chrome holding the profile runs', {
   fs.unlinkSync(lock);
   fs.symlinkSync('my-mac.local-99999999', lock);
   assert.equal(isProfileInUse(dir), false);
+  fs.rmSync(dir, { recursive: true });
+});
+
+test('quietNetworkArgs hides local addresses before it turns discovery off, and keeps other settings', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chatdump-test-'));
+  const file = path.join(dir, 'Default', 'Preferences');
+  const read = () => JSON.parse(fs.readFileSync(file, 'utf8'));
+  const off = ['--disable-features=WebRtcHideLocalIpsWithMdns'];
+
+  assert.deepEqual(await quietNetworkArgs(dir), off);
+  assert.equal(read().webrtc.ip_handling_policy, 'disable_non_proxied_udp');
+
+  fs.writeFileSync(file, JSON.stringify({ extensions: { a: 1 }, webrtc: { b: 2 } }));
+  assert.deepEqual(await quietNetworkArgs(dir), off);
+  assert.deepEqual(read(), {
+    extensions: { a: 1 },
+    webrtc: { b: 2, ip_handling_policy: 'disable_non_proxied_udp' },
+  });
+
+  fs.writeFileSync(file, 'not json');
+  assert.deepEqual(await quietNetworkArgs(dir), []);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'not json');
   fs.rmSync(dir, { recursive: true });
 });
 
