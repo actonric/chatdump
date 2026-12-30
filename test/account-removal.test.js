@@ -1,6 +1,22 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { removeAccountSafely } = require('../src/account-removal');
+const { confirmRemoval, removeAccountSafely } = require('../src/account-removal');
+
+test('confirmRemoval goes ahead only on Remove, and Return or Escape cancels', async () => {
+  let shown;
+  const ask = (response) =>
+    confirmRemoval('me@example.com', {
+      showMessageBox: async (options) => {
+        shown = options;
+        return { response };
+      },
+    });
+  assert.equal(await ask(1), true);
+  assert.equal(await ask(0), false);
+  assert.equal(shown.buttons[shown.defaultId], 'Cancel');
+  assert.equal(shown.buttons[shown.cancelId], 'Cancel');
+  assert.match(shown.message, /me@example\.com/);
+});
 
 function deps(session, state) {
   return {

@@ -1,3 +1,21 @@
+// "Remove Account" sits under the sign-in items, so a stray click must not remove anything: Return and Escape
+// both cancel.
+async function confirmRemoval(label, { local = false, showMessageBox }) {
+  const { response } = await showMessageBox({
+    type: 'warning',
+    buttons: ['Cancel', 'Remove'],
+    defaultId: 0,
+    cancelId: 0,
+    title: 'Remove account?',
+    message: `Remove ${label} from chatdump?`,
+    detail: local
+      ? 'chatdump will stop saving its chats. Chats already saved are kept.'
+      : 'chatdump will sign out of this account, stop saving its chats and reset its settings. ' +
+        'Chats already saved are kept.',
+  });
+  return response === 1;
+}
+
 async function removeAccountSafely(account, deps) {
   deps.stopSync(account.id);
   const stopped = await deps.waitForSyncStop(account.id);
@@ -18,4 +36,4 @@ async function removeAccountSafely(account, deps) {
   return { ok: true };
 }
 
-module.exports = { removeAccountSafely };
+module.exports = { confirmRemoval, removeAccountSafely };

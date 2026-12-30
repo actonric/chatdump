@@ -28,7 +28,7 @@ const { getUpdateState, checkForUpdates, quitAndInstall } = require('./updater')
 const { countSavedChats } = require('./archive-stats');
 const { getTrayIconState } = require('./tray-state');
 const { readStartAtLogin, toggleStartAtLogin } = require('./login-item');
-const { removeAccountSafely } = require('./account-removal');
+const { confirmRemoval, removeAccountSafely } = require('./account-removal');
 const { addAccount } = require('./account-add');
 const { reloginWithChrome } = require('./account-relogin');
 const { CANCELLED, isChromeLoginAvailable, openChromeLogin } = require('./chrome-login-ui');
@@ -331,8 +331,13 @@ function buildMenu() {
       },
     });
     sub.push({
-      label: 'Remove Account',
+      label: 'Remove Account…',
       click: async () => {
+        const confirmed = await confirmRemoval(label, {
+          local: Boolean(provider?.local),
+          showMessageBox: (options) => dialog.showMessageBox(options),
+        });
+        if (!confirmed) return;
         const result = await removeAccountSafely(account, {
           stopSync,
           waitForSyncStop,

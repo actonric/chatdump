@@ -45,6 +45,7 @@ All per account, in the vault under `<provider>/<account>/`:
 - **List of saved chats** (`.chatdump/synced/<provider>/<account>.json` in the vault, `src/synced-list.js`): what
   each sync compares against. The settings hold the working copy, which "Remove Account" deletes; this one is used
   when the account is added again, so its recent chats are not all fetched again. The sync window is not kept.
+  "Remove Account…" asks first, with Cancel as the default.
 - **File names** drop characters macOS refuses (Unicode noncharacters, lone surrogates) and are cut without
   splitting a character (`src/path-utils.js`).
 - **Codex threads** (`codex/<machine>/`, `src/providers/codex.js`): the threads the Codex desktop app, its
