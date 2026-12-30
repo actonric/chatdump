@@ -198,9 +198,11 @@ async function takeProfileCookies(chromePath, profileDir, clearDomains, logger =
   }
 }
 
-// Chrome on macOS and Linux marks a profile in use with a link named after the computer and process. Starting
-// a second Chrome on it only opens a tab in the first, and its cookies cannot be read.
-function isProfileInUse(profileDir) {
+// Chrome on macOS and Linux marks a profile in use with a link named after the computer and process. On
+// Windows it holds a file open that Windows deletes when that Chrome ends, also after a crash. Starting a
+// second Chrome on the profile only opens a tab in the first, and its cookies cannot be read.
+function isProfileInUse(profileDir, platform = process.platform) {
+  if (platform === 'win32') return fs.existsSync(path.join(profileDir, 'lockfile'));
   try {
     const pid = Number(fs.readlinkSync(path.join(profileDir, 'SingletonLock')).split('-').pop());
     process.kill(pid, 0);
