@@ -104,7 +104,7 @@ test('removeLeftoverProfiles deletes old one-time profiles and keeps the permane
   fs.mkdirSync(path.join(dir, 'Partitions'));
   fs.mkdirSync(path.join(dir, PROFILE_DIR));
   await removeLeftoverProfiles(dir);
-  assert.deepEqual(fs.readdirSync(dir), ['Partitions', PROFILE_DIR]);
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['Partitions', PROFILE_DIR]);
   await removeLeftoverProfiles(path.join(dir, 'missing'));
   fs.rmSync(dir, { recursive: true });
 });
@@ -138,6 +138,14 @@ test('isProfileInUse is true only while the Chrome holding the profile runs', {
   fs.unlinkSync(lock);
   fs.symlinkSync('my-mac.local-99999999', lock);
   assert.equal(isProfileInUse(dir), false);
+  fs.rmSync(dir, { recursive: true });
+});
+
+test('isProfileInUse on Windows is true while Chrome holds its lock file', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chatdump-test-'));
+  assert.equal(isProfileInUse(dir, 'win32'), false);
+  fs.writeFileSync(path.join(dir, 'lockfile'), '');
+  assert.equal(isProfileInUse(dir, 'win32'), true);
   fs.rmSync(dir, { recursive: true });
 });
 
