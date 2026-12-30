@@ -13,6 +13,7 @@ const { getProvider } = require('./providers');
 const { writeConversation } = require('./writer');
 const { writeRawCache } = require('./cache');
 const { reparseOutdated } = require('./reparse');
+const { loadSyncedList, saveSyncedList } = require('./synced-list');
 const { appendLog } = require('./synclog');
 const { accountKey, createStandby } = require('./standby');
 const { isAuthExpiredError } = require('./providers/request');
@@ -208,7 +209,10 @@ async function syncAccount(accountId, onStatus, options = {}) {
     setProgress(accountId, 'Fetching…');
     onStatus?.('syncing', `${provider.displayName}: Fetching...`, accountId);
 
-    const timestamps = account.timestamps || {};
+    const listKey = account.email || account.id;
+    const timestamps = await withVaultAccessAsync(accountId, () =>
+      loadSyncedList(vaultPath, provider.subdir, listKey, account.timestamps),
+    );
     let written = 0;
     let fetched = 0;
     let failedWrites = 0;
@@ -392,6 +396,16 @@ async function syncAccount(accountId, onStatus, options = {}) {
         console.error(`[${account.provider}] Sync error:`, e);
         appendLog(accountId, { level: 'error', message: msg, detail: e.stack || e.message });
         onStatus?.('error', `${provider.displayName}: ${msg}`, accountId);
+      }
+    } finally {
+      try {
+        await withVaultAccessAsync(accountId, () =>
+          saveSyncedList(vaultPath, provider.subdir, listKey, timestamps),
+        );
+      } catch (e) {
+        console.error(
+          `[${account.provider}] Could not save the list of synced chats: ${e.message}`,
+        );
       }
     }
   } finally {
