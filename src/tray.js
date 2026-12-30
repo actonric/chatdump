@@ -10,6 +10,7 @@ const {
   getVaultBookmark,
 } = require('./store');
 const {
+  setSyncListener,
   syncAccount,
   syncAll,
   stopSync,
@@ -733,6 +734,7 @@ function createTray() {
 
   tray = new Tray(idleIcon);
   buildMenu();
+  setSyncListener(onStatus);
   if (popUpMenuOnClick) {
     const popUp = () => {
       buildMenu();

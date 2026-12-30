@@ -47,6 +47,14 @@ const syncingAccounts = new Set();
 const accountProgress = new Map(); // id -> short progress string
 const abortControllers = new Map(); // id -> AbortController for in-flight syncs
 
+// The tray menu. It hears about every sync, also one started from the command line, and once more when the
+// sync has ended: the last status of a sync is sent while it still counts as running, so a menu built then
+// keeps showing it as syncing.
+let syncListener = null;
+function setSyncListener(listener) {
+  syncListener = listener;
+}
+
 function isSyncing(accountId) {
   return syncingAccounts.has(accountId);
 }
@@ -119,7 +127,12 @@ async function withVaultAccessAsync(accountId, action) {
   }
 }
 
-async function syncAccount(accountId, onStatus, options = {}) {
+async function syncAccount(accountId, callerStatus, options = {}) {
+  const onStatus = (...status) => {
+    callerStatus?.(...status);
+    if (syncListener !== callerStatus) syncListener?.(...status);
+  };
+
   if (syncingAccounts.has(accountId)) {
     console.log(`[sync] ${accountId} already syncing, skipping`);
     return;
@@ -412,6 +425,7 @@ async function syncAccount(accountId, onStatus, options = {}) {
     syncingAccounts.delete(accountId);
     abortControllers.delete(accountId);
     setProgress(accountId, '');
+    syncListener?.('ended', '', accountId);
   }
 }
 
@@ -504,6 +518,7 @@ function stopScheduler() {
 }
 
 module.exports = {
+  setSyncListener,
   syncAccount,
   syncAll,
   startScheduler,
