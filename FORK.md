@@ -70,8 +70,10 @@ All per account, in the vault under `<provider>/<account>/`:
   Google login may stay too. The service's own cookies are deleted after every sign-in, also a cancelled one, so
   two accounts do not mix. Everyday Chrome profiles cannot be used: Chrome 136 and later ignore the debugging
   switches there. Claude's login page would make this Chrome listen for devices on the local network (WebRTC),
-  and Little Snitch then asks about each one in chatdump's name, so `quietNetworkArgs` turns that off. To start over, quit that Chrome and delete `chrome-profile`. Hidden when Chrome is not
-  installed. Continue with email in the built-in window also works for personal Claude.
+  and Little Snitch then asks about each one in chatdump's name, so `quietNetworkArgs` turns that off. Turning
+  off Chrome's `MediaRouter` feature does not help (tested 2026-12-30). To start over, quit that Chrome and
+  delete `chrome-profile`. Hidden when Chrome is not installed. Continue with email in the built-in window also
+  works for personal Claude.
 - **Mac/PC standby** (`src/standby.js`, below).
 
 ## Service endpoints the fork relies on
@@ -100,6 +102,8 @@ ChatGPT, with the bearer token:
 - Archived chats: the normal list with `&is_archived=true`.
 - The list's `update_time` can be up to about 2 seconds earlier than the chat's own. The fork saves the list's
   value, so an unchanged chat is not fetched again on every sync.
+- Reading a chat no longer changes its `update_time`: after 81 chats were fetched on 2026-12-30, the next sync
+  found nothing changed. The app's menu and its warning when adding ChatGPT still say that it does.
 - Files ChatGPT deleted return 404 "File not found", even through the Project link. Voice audio is kept only
   about a month.
 
@@ -141,6 +145,17 @@ Install: quit chatdump, `rm -rf /Applications/chatdump.app`, then
 `xattr -dr com.apple.quarantine /Applications/chatdump.app`. To watch a sync, start it with
 `DEBUG=1 /Applications/chatdump.app/Contents/MacOS/chatdump`; `grep skipped` in that output says why a file
 was not saved.
+
+It is safe to quit during a sync: what was fetched is kept and the next sync fetches the rest. A chat cut off
+mid-download logs one "Write failed … Request aborted" and is saved next time. Little Snitch may ask about
+chatdump again after a rebuild, because the build is unsigned.
+
+To check a new build without waiting for the 3-hourly run, use `chatdump sync --account <id>` (ids from
+`chatdump list`). On the Mac the menu can be read without opening it:
+
+```bash
+osascript -e 'tell application "System Events" to tell process "chatdump" to get name of menu items of menu 1 of menu bar item 1 of menu bar 2'
+```
 
 Windows, on the Mac or on the PC itself: `npx electron-builder --win zip --x64 --publish never` gives
 `dist-electron/chatdump-<version>-win.zip`. Copy it to the Drive folder `Claude session backups/installers/`
