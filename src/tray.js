@@ -128,18 +128,13 @@ function buildMenu() {
 
     if (account.provider === 'openai') {
       sub.push({
-        label: "ⓘ Reading a chat moves it to the top of chatgpt.com's sidebar.",
+        label: 'ⓘ Sync Now checks the chosen recent window.',
         enabled: false,
       });
       sub.push({
-        label: '  Sync Now reads only the chosen recent window. Full sync',
+        label: '  Full sync reads every chat and can take hours.',
         enabled: false,
       });
-      sub.push({
-        label: '  goes through every chat — slow but refreshes everything',
-        enabled: false,
-      });
-      sub.push({ label: '  and reorders the whole sidebar.', enabled: false });
       sub.push({ type: 'separator' });
     }
 
@@ -176,10 +171,10 @@ function buildMenu() {
         label: 'Full sync',
         submenu: [
           {
-            label: 'ⓘ Reads every chat in your chosen order. Your chatgpt.com sidebar',
+            label: 'ⓘ Reads every chat in your chosen order.',
             enabled: false,
           },
-          { label: '  ends up sorted that way too. Slow — hours to days.', enabled: false },
+          { label: '  Slow — hours to days.', enabled: false },
           { type: 'separator' },
           {
             label: 'by Creation date',
@@ -385,7 +380,6 @@ function buildMenu() {
     return {
       label,
       click: async () => {
-        if (!(await confirmChatGptSideEffect(prov))) return;
         const result = await addAccount(prov, {
           openLoginWindow: openLogin,
           getSession,
@@ -664,46 +658,6 @@ function buildVaultSelection(result) {
   const bookmark = getVaultBookmarkFromSelection(result);
   if (bookmark) update.vaultBookmark = bookmark;
   return update;
-}
-
-// ChatGPT is the only provider where syncing has a visible side effect on the
-// provider's own UI, so warn once before the user commits to adding one.
-// Returns false when the user backs out.
-async function confirmChatGptSideEffect(prov) {
-  if (prov.name !== 'openai') return true;
-  if (store.get('chatgpt.skipAddAccountWarning', false)) return true;
-
-  if (process.platform === 'darwin') app.dock?.show();
-  try {
-    const focusWin = new BrowserWindow({ show: false });
-    const res = await dialog.showMessageBox(focusWin, {
-      type: 'info',
-      buttons: ['Sign in to ChatGPT', 'Cancel'],
-      defaultId: 0,
-      cancelId: 1,
-      title: 'Heads up — ChatGPT-only side effect',
-      message: "Reading a chat inevitably bumps it to the top of ChatGPT's sidebar.",
-      detail:
-        "ChatGPT's API has no read-only fetch — every conversation chatdump " +
-        'reads bumps its server-side update_time, so threads jump to the top ' +
-        'of your ChatGPT sidebar one by one as sync runs.\n\n' +
-        'chatdump reads them oldest-touched first, so once sync finishes the ' +
-        'sidebar settles back to its natural order (most-recently-used at top). ' +
-        'The disturbance is temporary.\n\n' +
-        'Claude and Gemini are not affected.',
-      checkboxLabel: "Don't show this again",
-      checkboxChecked: false,
-      noLink: true,
-    });
-    focusWin.destroy();
-    const proceed = res.response === 0;
-    // Only remember the opt-out when the user actually goes ahead; backing
-    // out should not silently suppress the warning next time.
-    if (proceed && res.checkboxChecked) store.set('chatgpt.skipAddAccountWarning', true);
-    return proceed;
-  } finally {
-    if (process.platform === 'darwin') app.dock?.hide();
-  }
 }
 
 let idleIcon = null;
