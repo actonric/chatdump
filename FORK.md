@@ -102,11 +102,10 @@ ChatGPT, with the bearer token:
 - Archived chats: the normal list with `&is_archived=true`.
 - The list's `update_time` can be up to about 2 seconds earlier than the chat's own. The fork saves the list's
   value, so an unchanged chat is not fetched again on every sync.
-- Reading a chat no longer changes its `update_time`: after 81 chats were fetched on 2026-12-30, the next sync
-  On December 31, a specifically approved older-chat fetch plus a one-day work-account sync also left all eleven
-  visible sidebar entries in the same order after reload. Removed the account-add warning and menu text
-  claiming that every read inevitably reorders ChatGPT; this is a dated observation, not a permanent API promise.
-  found nothing changed. The app's menu and its warning when adding ChatGPT still say that it does.
+- Reading a chat did not change its `update_time` in the December 30, 2026 check: after 81 chats were fetched,
+  the next sync found nothing changed. On December 31, a specifically approved older-chat fetch plus a one-day
+  work-account sync also left all eleven visible sidebar entries in the same order after reload. The unsupported
+  account-add warning and menu text were removed. These are dated observations, not a permanent API promise.
 - Files ChatGPT deleted return 404 "File not found", even through the Project link. Voice audio is kept only
   about a month.
 
