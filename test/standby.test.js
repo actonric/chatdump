@@ -15,6 +15,15 @@ test('machine names match the dotfiles Drive copy', () => {
   assert.equal(accountKey('chatgpt', { email: 'me@x' }), 'chatgpt/me@x');
 });
 
+test('the Mac uses its stable local hostname rather than its changing network hostname', () => {
+  let command;
+  const lookup = (file, args) => { command = [file, args]; return 'Stable-Mac\n'; };
+  assert.equal(machineName('darwin', undefined, lookup), 'Mac-Stable-Mac');
+  assert.deepEqual(command, ['/usr/sbin/scutil', ['--get', 'LocalHostName']]);
+  assert.equal(machineName('darwin', undefined, () => { throw new Error('unavailable'); }),
+    `Mac-${os.hostname().split('.')[0]}`);
+});
+
 test('a primary always syncs', () => {
   assert.equal(decide({ role: 'primary', machine: 'Mac-a', key: KEY, machines: [] }).sync, true);
 });

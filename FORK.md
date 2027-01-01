@@ -103,11 +103,18 @@ ChatGPT, with the bearer token:
 - The list's `update_time` can be up to about 2 seconds earlier than the chat's own. The fork saves the list's
   value, so an unchanged chat is not fetched again on every sync.
 - Reading a chat no longer changes its `update_time`: after 81 chats were fetched on 2026-12-30, the next sync
+  On December 31, a specifically approved older-chat fetch plus a one-day work-account sync also left all eleven
+  visible sidebar entries in the same order after reload. Removed the account-add warning and menu text
+  claiming that every read inevitably reorders ChatGPT; this is a dated observation, not a permanent API promise.
   found nothing changed. The app's menu and its warning when adding ChatGPT still say that it does.
 - Files ChatGPT deleted return 404 "File not found", even through the Project link. Voice audio is kept only
   about a month.
 
 ## Mac primary, PC standby
+
+The Mac's machine key uses `scutil --get LocalHostName`, matching dotfiles' backup folder. A network hostname
+change must not create another heartbeat or make the Mac's own chats look like another machine's. If that
+lookup is unavailable, chatdump falls back to the network hostname.
 
 The Mac syncs every account. The PC syncs an account only when no primary machine has synced it for 24 hours,
 so backups continue if the Mac is off for weeks, and it stops as soon as the Mac syncs again. Each machine

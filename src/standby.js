@@ -10,13 +10,24 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { execFileSync } = require('node:child_process');
 const { atomicWriteFileSync } = require('./atomic-write');
 const { sanitizeAccountKey } = require('./path-utils');
 
 const STALE_HOURS = 24;
 const BACKUP_FOLDER = 'Claude session backups';
 
-function machineName(platform = process.platform, host = os.hostname()) {
+function machineName(platform = process.platform, host, lookup = execFileSync) {
+  if (!host && platform === 'darwin') {
+    try {
+      host = lookup('/usr/sbin/scutil', ['--get', 'LocalHostName'], {
+        encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'],
+      }).trim();
+    } catch {
+      // Keep syncing when the local hostname cannot be read.
+    }
+  }
+  host = host || os.hostname();
   const kind = platform === 'win32' ? 'PC' : platform === 'darwin' ? 'Mac' : 'Linux';
   return `${kind}-${String(host).split('.')[0]}`;
 }
@@ -100,7 +111,7 @@ function createStandby({
   store,
   env = process.env,
   platform = process.platform,
-  host = os.hostname(),
+  host,
   home = os.homedir(),
 } = {}) {
   const machine = machineName(platform, host);
